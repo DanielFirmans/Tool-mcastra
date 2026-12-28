@@ -201,7 +201,9 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
     Generator *g = getCachedGenerator(mcVersion, dim, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
 
     int *pixels = (int *)malloc((size_t)widthPx * (size_t)heightPx * sizeof(int));
-    int *biomeIds = (int *)malloc((size_t)widthPx * (size_t)heightPx * sizeof(int));
+    int bw = widthPx + 1;
+    int bh = heightPx + 1;
+    int *biomeIds = (int *)malloc((size_t)bw * (size_t)bh * sizeof(int));
     if (!pixels || !biomeIds) {
         free(pixels);
         free(biomeIds);
@@ -229,43 +231,43 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
     }
 
     int yScaled = yLevel >> 2;
-    int scale = (blocksPerPixel <= 1) ? 1 : 4;
-    if (blocksPerPixel == scale && g->mc < MC_1_18) {
-        Range r = { scale, startBlockX / scale, startBlockZ / scale, widthPx, heightPx, yScaled, 1 };
+    // Fast batched genBiomes path for common tile tiers (2, 4, 8, 16)
+    if (blocksPerPixel == 4 && g->mc >= MC_1_18) {
+        Range r = { 4, startBlockX >> 2, startBlockZ >> 2, bw, bh, yScaled, 1 };
         int *cache = allocCache(g, r);
         if (cache && genBiomes(g, cache, r) == 0) {
-            memcpy(biomeIds, cache, (size_t)widthPx * (size_t)heightPx * sizeof(int));
+            memcpy(biomeIds, cache, (size_t)bw * (size_t)bh * sizeof(int));
         } else {
-            for (int py = 0; py < heightPx; py++) {
+            for (int py = 0; py < bh; py++) {
                 int bz = startBlockZ + py * blocksPerPixel;
-                for (int px = 0; px < widthPx; px++) {
+                for (int px = 0; px < bw; px++) {
                     int bx = startBlockX + px * blocksPerPixel;
-                    biomeIds[py * widthPx + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
+                    biomeIds[py * bw + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
                 }
             }
         }
         free(cache);
-    } else if (blocksPerPixel == 4) {
-        Range r = { 4, startBlockX >> 2, startBlockZ >> 2, widthPx, heightPx, yScaled, 1 };
+    } else if (blocksPerPixel == 1 && g->mc < MC_1_18) {
+        Range r = { 1, startBlockX, startBlockZ, bw, bh, yScaled, 1 };
         int *cache = allocCache(g, r);
         if (cache && genBiomes(g, cache, r) == 0) {
-            memcpy(biomeIds, cache, (size_t)widthPx * (size_t)heightPx * sizeof(int));
+            memcpy(biomeIds, cache, (size_t)bw * (size_t)bh * sizeof(int));
         } else {
-            for (int py = 0; py < heightPx; py++) {
+            for (int py = 0; py < bh; py++) {
                 int bz = startBlockZ + py * blocksPerPixel;
-                for (int px = 0; px < widthPx; px++) {
+                for (int px = 0; px < bw; px++) {
                     int bx = startBlockX + px * blocksPerPixel;
-                    biomeIds[py * widthPx + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
+                    biomeIds[py * bw + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
                 }
             }
         }
         free(cache);
     } else {
-        for (int py = 0; py < heightPx; py++) {
+        for (int py = 0; py < bh; py++) {
             int bz = startBlockZ + py * blocksPerPixel;
-            for (int px = 0; px < widthPx; px++) {
+            for (int px = 0; px < bw; px++) {
                 int bx = startBlockX + px * blocksPerPixel;
-                biomeIds[py * widthPx + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
+                biomeIds[py * bw + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
             }
         }
     }
@@ -275,8 +277,9 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
         int cz = (bz >= 0) ? (bz >> 4) : ((bz - 15) >> 4);
         for (int px = 0; px < widthPx; px++) {
             int bx = startBlockX + px * blocksPerPixel;
-            int idx = py * widthPx + px;
-            int b = biomeIds[idx];
+            int outIdx = py * widthPx + px;
+            int bIdx = py * bw + px;
+            int b = biomeIds[bIdx];
             uint32_t col = biomeColorArgb(b, dim);
 
             if (hasHighlights && dimUnhighlighted) {
@@ -285,8 +288,9 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
                 }
             }
 
-            if (showBorders && px > 0 && py > 0) {
-                if (biomeIds[idx - 1] != b || biomeIds[idx - widthPx] != b) {
+            // Seamless tile border check using right & bottom padded neighbor
+            if (showBorders) {
+                if (biomeIds[bIdx + 1] != b || biomeIds[bIdx + bw] != b) {
                     col = darkenColor(col, 0.56f);
                 }
             }
@@ -308,7 +312,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
                 }
             }
 
-            pixels[idx] = (int)col;
+            pixels[outIdx] = (int)col;
         }
     }
 
@@ -606,24 +610,50 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
 
     SurfaceNoise *sn = NULL;
     int hasHeight = (dim == DIM_OVERWORLD && g->mc >= MC_1_18);
+    int coarseW = (gridSize * blockStep) / 4 + 3;
+    int coarseH = (gridSize * blockStep) / 4 + 3;
+    int baseCx = startX >> 2;
+    int baseCz = startZ >> 2;
+    float *coarseY = NULL;
+
     if (hasHeight) {
         sn = getCachedSurfaceNoise(DIM_OVERWORLD, (uint64_t)seed);
+        coarseY = (float *)malloc((size_t)coarseW * (size_t)coarseH * sizeof(float));
+        if (coarseY && sn) {
+            mapApproxHeight(coarseY, NULL, g, sn, baseCx, baseCz, coarseW, coarseH);
+        }
     }
 
     for (int gz = 0; gz < gridSize; gz++) {
         int bz = startZ + gz * blockStep;
+        float fz = (float)(bz - (baseCz << 2)) * 0.25f;
+        int cz0 = (int)floorf(fz);
+        float tz = fz - cz0;
+        if (cz0 < 0) { cz0 = 0; tz = 0.0f; }
+        if (cz0 >= coarseH - 1) { cz0 = coarseH - 2; tz = 1.0f; }
+
         for (int gx = 0; gx < gridSize; gx++) {
             int bx = startX + gx * blockStep;
             int idx = gz * gridSize + gx;
             int biome = getBiomeAt(g, 4, bx >> 2, 16, bz >> 2);
             int y = 64;
-            if (hasHeight && sn != NULL) {
-                float yf = 64.0f;
-                mapApproxHeight(&yf, NULL, g, sn, bx >> 2, bz >> 2, 1, 1);
-                y = (int)yf;
-                // Add crisp subtle micro-relief so hills feel genuinely voxelized
+            if (hasHeight && coarseY != NULL) {
+                float fx = (float)(bx - (baseCx << 2)) * 0.25f;
+                int cx0 = (int)floorf(fx);
+                float tx = fx - cx0;
+                if (cx0 < 0) { cx0 = 0; tx = 0.0f; }
+                if (cx0 >= coarseW - 1) { cx0 = coarseW - 2; tx = 1.0f; }
+
+                float h00 = coarseY[cz0 * coarseW + cx0];
+                float h10 = coarseY[cz0 * coarseW + (cx0 + 1)];
+                float h01 = coarseY[(cz0 + 1) * coarseW + cx0];
+                float h11 = coarseY[(cz0 + 1) * coarseW + (cx0 + 1)];
+                float h0 = h00 + (h10 - h00) * tx;
+                float h1 = h01 + (h11 - h01) * tx;
+                y = (int)roundf(h0 + (h1 - h0) * tz);
+
                 if (biome == ocean || biome == deep_ocean || biome == cold_ocean || biome == deep_cold_ocean) {
-                    if (y > 60) y = 60;
+                    if (y > 59) y = 59;
                 }
             } else if (dim == DIM_NETHER) {
                 y = 48 + (int)(20.0 * sin(bx * 0.04) * cos(bz * 0.04));
@@ -640,6 +670,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
         }
     }
 
+    free(coarseY);
     jintArray res = (*env)->NewIntArray(env, total * 2);
     if (res) (*env)->SetIntArrayRegion(env, res, 0, total * 2, outBuf);
     free(outBuf);

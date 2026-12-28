@@ -25,12 +25,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +49,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -141,7 +146,7 @@ private fun SheetHeader(title: String, subtitle: String? = null, onBack: (() -> 
 
 @Composable
 private fun SeedSettingsSheet(ui: MapUiState, vm: MapViewModel) {
-    var seedText by remember(ui.seedRaw) { mutableStateOf(ui.seedRaw) }
+    val seedText = ui.seedInputDraft
     var isBedrock by remember(ui.isBedrock) { mutableStateOf(ui.isBedrock) }
     var versionLabel by remember(ui.versionLabel) { mutableStateOf(ui.versionLabel) }
     var largeBiomes by remember(ui.largeBiomes) { mutableStateOf(ui.largeBiomes) }
@@ -151,10 +156,10 @@ private fun SeedSettingsSheet(ui: MapUiState, vm: MapViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(
             value = seedText,
-            onValueChange = { seedText = it },
+            onValueChange = { vm.updateSeedDraft(it) },
             label = { Text("World Seed (angka atau teks)") },
             trailingIcon = {
-                IconButton(onClick = { seedText = vm.randomizeSeed() }) {
+                IconButton(onClick = { vm.randomizeSeed() }) {
                     Icon(Icons.Rounded.Shuffle, contentDescription = "Acak Seed")
                 }
             },
@@ -302,7 +307,7 @@ private fun VersionPickerSheet(ui: MapUiState, vm: MapViewModel) {
             val selected = item.label == ui.versionLabel
             Surface(
                 onClick = {
-                    vm.loadWorld(ui.seedRaw, ui.isBedrock, item.label, ui.largeBiomes)
+                    vm.loadWorld(ui.seedInputDraft, ui.isBedrock, item.label, ui.largeBiomes)
                     vm.setActiveSheet(ActiveSheet.SEED)
                 },
                 shape = RoundedCornerShape(16.dp),
@@ -494,25 +499,46 @@ private fun FindSheet(ui: MapUiState, vm: MapViewModel) {
             )
         }
 
-        Button(
-            onClick = {
-                val ox = fromX.toIntOrNull() ?: 0
-                val oz = fromZ.toIntOrNull() ?: 0
-                if (findMode == "Structure") {
-                    selectedStruct?.let { vm.findNearestStructure(it.cubiomesType, ox, oz, villageFilter) }
-                } else {
-                    selectedBiome?.let { vm.findNearestBiome(it.id, it.name, ox, oz) }
+        if (ui.isSearching) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = {},
+                    enabled = false,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f).height(52.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Mencari...")
                 }
-            },
-            enabled = !ui.isSearching,
-            shape = CircleShape,
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) {
-            if (ui.isSearching) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text("Mencari...")
-            } else {
+                Button(
+                    onClick = { vm.cancelSearch() },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier.height(52.dp)
+                ) {
+                    Icon(Icons.Rounded.Stop, contentDescription = "Stop")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop")
+                }
+            }
+        } else {
+            Button(
+                onClick = {
+                    val ox = fromX.toIntOrNull() ?: 0
+                    val oz = fromZ.toIntOrNull() ?: 0
+                    if (findMode == "Structure") {
+                        selectedStruct?.let { vm.findNearestStructure(it.cubiomesType, ox, oz, villageFilter) }
+                    } else {
+                        selectedBiome?.let { vm.findNearestBiome(it.id, it.name, ox, oz) }
+                    }
+                },
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
                 Icon(Icons.Rounded.Search, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Find nearest")
@@ -592,7 +618,7 @@ private fun StructuresSheet(ui: MapUiState, vm: MapViewModel) {
 
 @Composable
 private fun LootSheet(ui: MapUiState, vm: MapViewModel) {
-    SheetHeader("Loot Containers", "Filter kontainer di struktur terlihat")
+    SheetHeader("Loot Containers", "Estimasi jumlah kontainer per struktur terlihat")
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -719,6 +745,8 @@ private fun BiomesSheet(ui: MapUiState, vm: MapViewModel) {
 
 @Composable
 private fun PinsSheet(pins: List<PinEntity>, vm: MapViewModel) {
+    var renameTarget by remember { mutableStateOf<PinEntity?>(null) }
+
     SheetHeader("Pins Tersimpan", "Disimpan 100% offline di HP (${pins.size} pin)")
 
     if (pins.isEmpty()) {
@@ -748,7 +776,7 @@ private fun PinsSheet(pins: List<PinEntity>, vm: MapViewModel) {
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(pin.name, style = MaterialTheme.typography.titleMedium)
@@ -759,6 +787,9 @@ private fun PinsSheet(pins: List<PinEntity>, vm: MapViewModel) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        IconButton(onClick = { renameTarget = pin }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Ubah nama pin")
+                        }
                         IconButton(onClick = { vm.deletePin(pin) }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Unpin / Hapus")
                         }
@@ -766,6 +797,40 @@ private fun PinsSheet(pins: List<PinEntity>, vm: MapViewModel) {
                 }
             }
         }
+    }
+
+    renameTarget?.let { target ->
+        var draft by remember(target.id) { mutableStateOf(target.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Ubah Nama Pin", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("Nama pin") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.renamePin(target, draft)
+                        renameTarget = null
+                    },
+                    shape = CircleShape
+                ) {
+                    Text("Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }, shape = CircleShape) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 }
 
@@ -868,6 +933,33 @@ private fun DisplayAndThemeSheet(ui: MapUiState, prefs: UserPreferences, vm: Map
                 checked = prefs.show3dWhenZoomed,
                 onCheckedChange = { vm.updateDisplay(show3dWhenZoomed = it) }
             )
+        }
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Jarak Render 3D & Fly", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Semakin jauh, area 3D lebih luas namun sedikit lebih berat.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(6, 8, 10).forEach { ch ->
+                            FilterChip(
+                                selected = prefs.flyRenderChunks == ch,
+                                onClick = { vm.updateDisplay(flyRenderChunks = ch) },
+                                label = { Text("$ch ch") },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
         item {
             ToggleCard(
@@ -1028,13 +1120,40 @@ private fun SlimeBaseSheet(ui: MapUiState, prefs: UserPreferences, vm: MapViewMo
             modifier = Modifier.fillMaxWidth()
         )
 
-        Button(
-            onClick = { vm.searchSlimeClusters(clusterSize, clusterSize, maxDist.toIntOrNull() ?: 2000) },
-            enabled = !ui.isSearching,
-            shape = CircleShape,
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) {
-            Text(if (ui.isSearching) "Memindai..." else "Cari Cluster ${clusterSize}×${clusterSize}")
+        if (ui.isSearching) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = {},
+                    enabled = false,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f).height(52.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Memindai...")
+                }
+                Button(
+                    onClick = { vm.cancelSearch() },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier.height(52.dp)
+                ) {
+                    Icon(Icons.Rounded.Stop, contentDescription = "Stop")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop")
+                }
+            }
+        } else {
+            Button(
+                onClick = { vm.searchSlimeClusters(clusterSize, clusterSize, maxDist.toIntOrNull() ?: 2000) },
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
+                Text("Cari Cluster ${clusterSize}×${clusterSize}")
+            }
         }
 
         if (ui.slimeClusters.isNotEmpty()) {

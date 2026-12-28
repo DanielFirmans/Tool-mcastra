@@ -175,12 +175,25 @@ fun Interactive2DMapCanvas(
                 }
             }
 
-            // Crisp Biome Labels with dark outline
+            // Crisp Biome Labels with dark outline + bounding-box collision check (zero overlap)
             val nc = drawContext.canvas.nativeCanvas
+            val placedRects = mutableListOf<android.graphics.RectF>()
+            val padX = 18f
+            val padY = 10f
             for (lbl in ui.biomeLabels) {
                 val sx = size.width / 2f + (lbl.worldX - ui.centerX) / ui.blocksPerPixel
                 val sy = size.height / 2f + (lbl.worldZ - ui.centerZ) / ui.blocksPerPixel
-                if (sx in 60f..(size.width - 80f) && sy in 40f..(size.height - 80f)) {
+                val halfTextW = labelFillPaint.measureText(lbl.name) * 0.5f
+                if (sx - halfTextW < 16f || sx + halfTextW > size.width - 70f || sy < 44f || sy > size.height - 64f) continue
+                val rect = android.graphics.RectF(
+                    sx - halfTextW - padX,
+                    sy - 26f - padY,
+                    sx + halfTextW + padX,
+                    sy + 8f + padY
+                )
+                val overlaps = placedRects.any { android.graphics.RectF.intersects(it, rect) }
+                if (!overlaps) {
+                    placedRects.add(rect)
                     nc.drawText(lbl.name, sx, sy, labelStrokePaint)
                     nc.drawText(lbl.name, sx, sy, labelFillPaint)
                 }

@@ -128,11 +128,23 @@ object BlockTextureAtlas {
                                 if (decoded != null) {
                                     val col = match.key % GRID
                                     val row = match.key / GRID
-                                    // For animated water strips, take only top square frame
                                     val srcSize = decoded.width.coerceAtMost(decoded.height)
                                     val srcRect = Rect(0, 0, srcSize, srcSize)
                                     val dstRect = Rect(col * TILE_PX, row * TILE_PX, (col + 1) * TILE_PX, (row + 1) * TILE_PX)
-                                    canvas.drawBitmap(decoded, srcRect, dstRect, paint)
+                                    val tintColor = when (match.key) {
+                                        T_GRASS_TOP -> 0xFF79C05A.toInt()
+                                        T_OAK_LEAVES -> 0xFF5FA842.toInt()
+                                        T_SPRUCE_LEAVES -> 0xFF4F8766.toInt()
+                                        T_BIRCH_LEAVES -> 0xFF80A755.toInt()
+                                        T_WATER -> 0xFF3F76E4.toInt()
+                                        else -> 0
+                                    }
+                                    val tilePaint = if (tintColor != 0 && isMostlyGrayscale(decoded)) {
+                                        Paint(paint).apply {
+                                            colorFilter = android.graphics.PorterDuffColorFilter(tintColor, android.graphics.PorterDuff.Mode.MULTIPLY)
+                                        }
+                                    } else paint
+                                    canvas.drawBitmap(decoded, srcRect, dstRect, tilePaint)
                                     decoded.recycle()
                                     matched++
                                 }
@@ -145,6 +157,32 @@ object BlockTextureAtlas {
             }
         }
         return atlas to matched
+    }
+
+    private fun isMostlyGrayscale(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height.coerceAtMost(w)
+        var checked = 0
+        var grayCount = 0
+        val step = (w / 6).coerceAtLeast(1)
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val c = bmp.getPixel(x, y)
+                val a = (c ushr 24) and 0xFF
+                if (a > 128) {
+                    val r = (c ushr 16) and 0xFF
+                    val g = (c ushr 8) and 0xFF
+                    val b = c and 0xFF
+                    if (abs(r - g) < 12 && abs(g - b) < 12) grayCount++
+                    checked++
+                }
+                x += step
+            }
+            y += step
+        }
+        return checked > 0 && (grayCount.toFloat() / checked) > 0.7f
     }
 
     private fun hash(x: Int, y: Int, seed: Int): Int {

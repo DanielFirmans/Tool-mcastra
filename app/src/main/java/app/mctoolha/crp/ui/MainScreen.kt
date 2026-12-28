@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,14 +52,20 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +98,38 @@ fun MainScreen(vm: MapViewModel) {
     val prefs by vm.preferences.collectAsState()
     val pins by vm.currentPins.collectAsState()
     val context = LocalContext.current
+    val rootView = LocalView.current
+
+    var fpsValue by remember { mutableIntStateOf(0) }
+    LaunchedEffect(prefs.showFpsCounter) {
+        if (!prefs.showFpsCounter) {
+            fpsValue = 0
+            return@LaunchedEffect
+        }
+        var frames = 0
+        var windowStart = 0L
+        while (true) {
+            withFrameNanos { ns ->
+                if (windowStart == 0L) windowStart = ns
+                frames++
+                val elapsed = ns - windowStart
+                if (elapsed >= 500_000_000L) {
+                    fpsValue = ((frames * 1_000_000_000L) / elapsed).toInt().coerceIn(0, 240)
+                    frames = 0
+                    windowStart = ns
+                }
+            }
+        }
+    }
+
+    // Hierarchical Back gesture: Sheet -> Fly -> Orbit 3D -> System
+    BackHandler(enabled = ui.activeSheet != ActiveSheet.NONE || ui.isFlyMode || ui.is3DMode) {
+        when {
+            ui.activeSheet != ActiveSheet.NONE -> vm.closeSheet()
+            ui.isFlyMode -> vm.setFlyMode(false)
+            ui.is3DMode -> vm.exit3DTo2D()
+        }
+    }
 
     fun copyToClipboard(label: String, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -171,7 +211,10 @@ fun MainScreen(vm: MapViewModel) {
                 Voxel3DGLView(
                     terrain = ui.terrain3D,
                     dimension = ui.dimension,
+                    worldX = ui.centerX,
+                    worldZ = ui.centerZ,
                     yLevel = ui.yLevel,
+                    flyCameraY = ui.flyCameraY,
                     yawDeg = ui.cameraYawDeg,
                     pitchDeg = ui.cameraPitchDeg,
                     distance = ui.cameraDistance3D,
@@ -180,7 +223,9 @@ fun MainScreen(vm: MapViewModel) {
                     selectedY = ui.selectedPoint?.y,
                     selectedZ = ui.selectedPoint?.z,
                     selectedTitle = ui.selectedPoint?.title,
-                    onDragRotate = { dyaw, dpitch -> vm.rotateCamera3D(dyaw, dpitch) },
+                    onPan3D = { dx, dy -> vm.pan3D(dx, dy) },
+                    onRotate3D = { dyaw, dpitch -> vm.rotateCamera3D(dyaw, dpitch) },
+                    onPinchZoom3D = { factor -> vm.zoomBy(factor) },
                     onTapBlock = { bx, by, bz, name -> vm.selectBlock3D(bx, by, bz, name) }
                 )
             } else {
@@ -200,66 +245,111 @@ fun MainScreen(vm: MapViewModel) {
                     flySpeed = ui.flySpeed,
                     hasSelection = ui.selectedPoint != null,
                     onMoveFrame = { fwd, str, dt -> vm.moveFlyContinuous(fwd, str, dt) },
-                    onAltitudeStep = { d -> vm.setYLevel(ui.yLevel + d) },
+                    onAltitudeStep = { d -> vm.adjustFlyAltitude(d.toFloat()) },
                     onSpeedStep = { d -> vm.adjustFlySpeed(d) },
                     onExitFly = { vm.setFlyMode(false) }
                 )
             }
 
-            // Floating Y Banner ("You're at Y ... | Jump to Surface")
-            if (ui.yLevel != ui.surfaceApproxY) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 12.dp, top = 12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+            // Top-Left floating status pills (Y Banner, Live FPS, Quick 3D Toggle, Return to 2D)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 12.dp, top = 12.dp)
+            ) {
+                if (prefs.showFpsCounter) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.68f),
+                        contentColor = Color(0xFF4ADE80)
                     ) {
                         Text(
-                            text = "Y ${ui.yLevel}",
+                            text = "$fpsValue FPS",
                             fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelLarge
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
-                        Surface(
-                            onClick = { vm.jumpToSurface() },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                    }
+                }
+
+                // Quick 3D Auto-Enter ON/OFF pill (requested so user can stay in 2D while zooming deep)
+                if (!ui.isFlyMode) {
+                    Surface(
+                        onClick = {
+                            val next = !prefs.show3dWhenZoomed
+                            vm.updateDisplay(show3dWhenZoomed = next)
+                            if (!next && ui.is3DMode) vm.exit3DTo2D()
+                            vm.showToast(if (next) "Auto 3D saat zoom: AKTIF" else "Auto 3D saat zoom: MATI (2D bebas)")
+                        },
+                        shape = CircleShape,
+                        color = if (prefs.show3dWhenZoomed) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = if (prefs.show3dWhenZoomed) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        shadowElevation = 6.dp
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
+                            Icon(Icons.Rounded.ViewInAr, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text(
-                                text = "Jump to Surface",
+                                text = if (prefs.show3dWhenZoomed) "3D ON" else "3D OFF",
                                 style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
-            }
 
-            // Quick "2D" pill when in Orbit 3D mode (non-fly)
-            if (ui.is3DMode && !ui.isFlyMode) {
-                Surface(
-                    onClick = { vm.exit3DTo2D() },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 12.dp, top = if (ui.yLevel != ui.surfaceApproxY) 56.dp else 12.dp)
-                ) {
-                    Text(
-                        text = "← Peta 2D",
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                if (ui.yLevel != ui.surfaceApproxY) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shadowElevation = 6.dp
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = "Y ${ui.yLevel}",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Surface(
+                                onClick = { vm.jumpToSurface() },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ) {
+                                Text(
+                                    text = "Jump to Surface",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (ui.is3DMode && !ui.isFlyMode) {
+                    Surface(
+                        onClick = { vm.exit3DTo2D() },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shadowElevation = 6.dp
+                    ) {
+                        Text(
+                            text = "← Peta 2D",
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
                 }
             }
 
@@ -346,7 +436,7 @@ fun MainScreen(vm: MapViewModel) {
                             }
                         }
                         IconButton(
-                            onClick = { vm.showToast("Tangkapan peta disimpan (Seed ${ui.seedRaw})") },
+                            onClick = { vm.saveScreenshot(context, rootView) },
                             modifier = Modifier.size(44.dp)
                         ) {
                             Icon(Icons.Rounded.CameraAlt, contentDescription = "Screenshot", modifier = Modifier.size(20.dp))
@@ -525,7 +615,7 @@ fun MainScreen(vm: MapViewModel) {
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = "X ${ui.centerX.roundToInt()} · Y ${ui.yLevel} · Z ${ui.centerZ.roundToInt()}",
+                            text = "X ${ui.centerX.roundToInt()} · Y ${if (ui.isFlyMode) ui.flyCameraY.roundToInt() else ui.yLevel} · Z ${ui.centerZ.roundToInt()}",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp
                         )

@@ -1,8 +1,22 @@
 package app.mctoolha.crp.viewmodel
 
+import android.app.Activity
 import android.app.Application
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.PixelCopy
+import android.view.View
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
@@ -79,6 +93,7 @@ data class BiomeLabel(
 
 data class MapUiState(
     val seedRaw: String = "-8293544266878610950",
+    val seedInputDraft: String = "-8293544266878610950",
     val seedLong: Long = -8293544266878610950L,
     val isBedrock: Boolean = false,
     val versionLabel: String = "26.4.1",
@@ -87,6 +102,7 @@ data class MapUiState(
     val centerX: Float = 0f,
     val centerZ: Float = 0f,
     val yLevel: Int = 74,
+    val flyCameraY: Float = 96f,
     val surfaceApproxY: Int = 74,
     val blocksPerPixel: Float = 2.5f,
     val viewportWidthPx: Int = 720,
@@ -176,6 +192,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update {
                         it.copy(
                             seedRaw = prefs.lastSeed,
+                            seedInputDraft = prefs.lastSeed,
                             seedLong = parsed,
                             isBedrock = prefs.isBedrock,
                             versionLabel = prefs.versionLabel,
@@ -262,17 +279,24 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateSeedDraft(draft: String) {
+        _ui.update { it.copy(seedInputDraft = draft) }
+    }
+
     fun randomizeSeed(): String {
-        val r = Random.nextLong()
-        return r.toString()
+        val r = Random.nextLong().toString()
+        _ui.update { it.copy(seedInputDraft = r) }
+        return r
     }
 
     fun loadWorld(seedRaw: String, isBedrock: Boolean, versionLabel: String, largeBiomes: Boolean) {
-        val parsed = SeedUtils.parseSeed(seedRaw)
+        val cleaned = seedRaw.ifBlank { "0" }
+        val parsed = SeedUtils.parseSeed(cleaned)
         clearTileCache()
         _ui.update {
             it.copy(
-                seedRaw = seedRaw.ifBlank { "0" },
+                seedRaw = cleaned,
+                seedInputDraft = cleaned,
                 seedLong = parsed,
                 isBedrock = isBedrock,
                 versionLabel = versionLabel,
@@ -284,7 +308,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            settingsRepo.saveWorldConfig(seedRaw.ifBlank { "0" }, isBedrock, versionLabel, largeBiomes)
+            settingsRepo.saveWorldConfig(cleaned, isBedrock, versionLabel, largeBiomes)
         }
         refreshWorldSpawn()
         requestVisibleTiles()
@@ -333,14 +357,22 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setYLevel(y: Int) {
         val clamped = y.coerceIn(-64, 320)
+        val prev = _ui.value
         _ui.update {
             it.copy(
                 yLevel = clamped,
                 selectedPoint = it.selectedPoint?.copy(y = clamped)
             )
         }
-        requestVisibleTiles()
-        scheduleOverlaysAndLabels()
+        // In 3D mode, GPU fragment shader handles uCutY instantaneously (0 ms, no mesh rebuild).
+        if (!prev.is3DMode && !prev.isFlyMode) {
+            requestVisibleTiles()
+            scheduleOverlaysAndLabels(includeStructures = false)
+        }
+    }
+
+    fun adjustFlyAltitude(delta: Float) {
+        _ui.update { it.copy(flyCameraY = (it.flyCameraY + delta).coerceIn(-56f, 320f)) }
     }
 
     fun jumpToSurface() { setYLevel(_ui.value.surfaceApproxY) }
@@ -355,6 +387,25 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
         requestVisibleTiles()
         scheduleOverlaysAndLabels()
+    }
+
+    fun pan3D(dxPx: Float, dyPx: Float) {
+        val s = _ui.value
+        // Scale sensitivity by orbit distance so panning feels anchored under your finger
+        val scale = (s.cameraDistance3D / 650f).coerceIn(0.025f, 0.28f)
+        val rad = Math.toRadians(s.cameraYawDeg.toDouble())
+        val cosY = cos(rad).toFloat()
+        val sinY = sin(rad).toFloat()
+        // Screen right = (cosY, sinY), screen down = (-sinY, cosY) in world XZ
+        val worldDx = (-dxPx * cosY + dyPx * sinY) * scale
+        val worldDz = (-dxPx * sinY - dyPx * cosY) * scale
+        val nextX = s.centerX + worldDx
+        val nextZ = s.centerZ + worldDz
+        _ui.update { it.copy(centerX = nextX, centerZ = nextZ) }
+        val td = s.terrain3D
+        if (td == null || abs(nextX - td.centerX) > 20f || abs(nextZ - td.centerZ) > 20f) {
+            refreshTerrain3D()
+        }
     }
 
     fun zoomBy(factor: Float) {
@@ -373,7 +424,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val nextBpp = (cur.blocksPerPixel / factor).coerceIn(0.45f, 32f)
+        val minBpp = if (prefs.show3dWhenZoomed) 0.45f else 0.12f
+        val nextBpp = (cur.blocksPerPixel / factor).coerceIn(minBpp, 32f)
         val span = (cur.viewportWidthPx * nextBpp * 0.42f).roundToInt()
         if (prefs.show3dWhenZoomed && span < 450 && factor > 1f) {
             // Auto-enter 3D mode when zooming in closer than ~450 blocks
@@ -407,6 +459,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 cameraYawDeg = 35f,
                 cameraPitchDeg = 34f,
                 cameraDistance3D = 40f,
+                flyCameraY = (s.surfaceApproxY + 18).toFloat(),
                 is3DMode = false,
                 isFlyMode = false
             )
@@ -425,6 +478,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 isFlyMode = enabled,
                 is3DMode = if (enabled) true else it.is3DMode,
                 cameraPitchDeg = if (enabled) 12f else 34f,
+                flyCameraY = if (enabled) (it.surfaceApproxY + 18).toFloat().coerceAtLeast(it.yLevel + 8f) else it.flyCameraY,
                 activeSheet = if (enabled) ActiveSheet.NONE else it.activeSheet
             )
         }
@@ -454,9 +508,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val dist = s.flySpeed * dtSeconds
         val dx = (sin(rad) * forward + cos(rad) * strafe).toFloat() * dist
         val dz = (-cos(rad) * forward + sin(rad) * strafe).toFloat() * dist
-        _ui.update { it.copy(centerX = it.centerX + dx, centerZ = it.centerZ + dz) }
+        val nextX = s.centerX + dx
+        val nextZ = s.centerZ + dz
+        _ui.update { it.copy(centerX = nextX, centerZ = nextZ) }
         val td = s.terrain3D
-        if (td == null || abs(s.centerX - td.centerX) > 28f || abs(s.centerZ - td.centerZ) > 28f) {
+        if (td == null || abs(nextX - td.centerX) > 20f || abs(nextZ - td.centerZ) > 20f) {
             refreshTerrain3D()
         }
     }
@@ -577,6 +633,26 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             }
             showToast("Pin dihapus")
         }
+    }
+
+    fun renamePin(pin: PinEntity, newName: String) {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            pinDao.renamePin(pin.id, cleaned)
+            val sel = _ui.value.selectedPoint
+            if (sel != null && sel.pinId == pin.id) {
+                _ui.update { it.copy(selectedPoint = sel.copy(title = cleaned)) }
+            }
+            showToast("Nama pin diperbarui")
+        }
+    }
+
+    fun cancelSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        _ui.update { it.copy(isSearching = false) }
+        showToast("Pencarian dibatalkan")
     }
 
     fun toggleStructure(type: Int) {
@@ -747,6 +823,101 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveScreenshot(context: Context, view: View) {
+        val w = view.width
+        val h = view.height
+        if (w <= 0 || h <= 0) {
+            showToast("Gagal mengambil tangkapan layar")
+            return
+        }
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val activity = context as? Activity
+        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val loc = IntArray(2)
+            view.getLocationInWindow(loc)
+            val rect = android.graphics.Rect(loc[0], loc[1], loc[0] + w, loc[1] + h)
+            PixelCopy.request(
+                activity.window,
+                rect,
+                bitmap,
+                { result ->
+                    if (result == PixelCopy.SUCCESS) {
+                        writeScreenshotToGallery(context, bitmap)
+                    } else {
+                        val c = Canvas(bitmap)
+                        view.draw(c)
+                        writeScreenshotToGallery(context, bitmap)
+                    }
+                },
+                Handler(Looper.getMainLooper())
+            )
+        } else {
+            val c = Canvas(bitmap)
+            view.draw(c)
+            writeScreenshotToGallery(context, bitmap)
+        }
+    }
+
+    private fun writeScreenshotToGallery(context: Context, bitmap: Bitmap) {
+        val s = _ui.value
+        val addWatermark = preferences.value.watermarkOnScreenshot
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (addWatermark) {
+                    val c = Canvas(bitmap)
+                    val text = "Astra Tool • Seed ${s.seedRaw} • ${s.dimension.label} • X ${s.centerX.roundToInt()} Y ${s.yLevel} Z ${s.centerZ.roundToInt()}"
+                    val bgPaint = Paint().apply {
+                        color = Color.argb(170, 0, 0, 0)
+                        style = Paint.Style.FILL
+                    }
+                    val txtPaint = Paint().apply {
+                        color = Color.WHITE
+                        isAntiAlias = true
+                        textSize = (bitmap.width * 0.028f).coerceIn(20f, 34f)
+                        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    }
+                    val pad = 20f
+                    val tw = txtPaint.measureText(text)
+                    val barH = txtPaint.textSize + pad * 1.4f
+                    c.drawRoundRect(
+                        16f, bitmap.height - barH - 16f,
+                        (16f + tw + pad * 2f).coerceAtMost(bitmap.width - 16f), bitmap.height - 16f,
+                        18f, 18f, bgPaint
+                    )
+                    c.drawText(text, 16f + pad, bitmap.height - 16f - pad * 0.7f, txtPaint)
+                }
+
+                val name = "AstraTool_${s.seedLong}_${System.currentTimeMillis()}.png"
+                val cv = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/AstraTool")
+                    }
+                }
+                val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                if (uri != null) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    withContext(Dispatchers.Main) {
+                        showToast("Screenshot disimpan di Pictures/AstraTool")
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        showToast("Gagal menyimpan screenshot")
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast("Gagal menyimpan screenshot: ${e.message ?: "error"}")
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
     private fun chooseTileBppTier(bpp: Float): Int = when {
         bpp <= 2.2f -> 2
         bpp <= 5.0f -> 4
@@ -775,7 +946,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             (if (prefs.showSlimeChunks) 2 else 0) or
             (if (prefs.showChunkGrid) 4 else 0) or
             (if (prefs.dimUnhighlightedBiomes) 8 else 0)
-        val yBucket = s.yLevel / 16
+        // On Overworld surface (Y >= 56) avoid busting tile cache when dragging Y near surface
+        val yBucket = if (s.dimension == McDimension.OVERWORLD && s.yLevel >= 56) 0 else s.yLevel / 16
         val hlArr = if (s.highlightedBiomes.isEmpty()) null else s.highlightedBiomes.toIntArray()
 
         val ready = mutableListOf<RenderedTile>()
@@ -839,7 +1011,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scheduleOverlaysAndLabels() {
+    private fun scheduleOverlaysAndLabels(includeStructures: Boolean = true) {
         val s = _ui.value
         val prefs = preferences.value
         val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
@@ -877,6 +1049,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(biomeLabels = labels) }
         }
 
+        if (!includeStructures) return
+
         // Structure markers
         structJob?.cancel()
         structJob = viewModelScope.launch(Dispatchers.Default) {
@@ -911,7 +1085,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             val s = _ui.value
             val prefs = preferences.value
             val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
-            val grid = (prefs.flyRenderChunks * 7).coerceIn(44, 68)
+            // Expanded grid (default 78 blocks, up to 96) thanks to bilinear 1:4 height sampling
+            val grid = (prefs.flyRenderChunks * 9).coerceIn(60, 96)
             val step = 1
             val cx = s.centerX.roundToInt()
             val cz = s.centerZ.roundToInt()
@@ -919,9 +1094,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes,
                 cx, cz, grid, step
             )
-            if (raw != null) {
+            if (raw != null && raw.size == grid * grid) {
+                val half = grid / 2
+                val centerPacked = raw[half * grid + half]
+                val surfH = ((centerPacked ushr 24) and 0xFF) - 64
+                val clampedSurf = surfH.coerceIn(-64, 320)
                 _ui.update {
-                    it.copy(terrain3D = Terrain3DData(grid, step, cx, cz, raw))
+                    it.copy(
+                        surfaceApproxY = if (s.dimension == McDimension.OVERWORLD) clampedSurf else it.surfaceApproxY,
+                        terrain3D = Terrain3DData(grid, step, cx, cz, raw)
+                    )
                 }
             }
         }

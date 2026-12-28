@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -71,10 +73,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import app.mctoolha.crp.gl.Voxel3DGLView
 import app.mctoolha.crp.model.McDimension
 import app.mctoolha.crp.ui.components.FeatureBottomSheetHost
+import app.mctoolha.crp.ui.components.FlyOverlayControls
 import app.mctoolha.crp.ui.components.Interactive2DMapCanvas
-import app.mctoolha.crp.ui.components.Interactive3DFlyView
 import app.mctoolha.crp.ui.components.YSliderControl
 import app.mctoolha.crp.viewmodel.ActiveSheet
 import app.mctoolha.crp.viewmodel.MapViewModel
@@ -97,7 +101,7 @@ fun MainScreen(vm: MapViewModel) {
         val sel = ui.selectedPoint
         val x = sel?.x ?: ui.centerX.roundToInt()
         val z = sel?.z ?: ui.centerZ.roundToInt()
-        val msg = "Seed: ${ui.seedRaw} (${if (ui.isBedrock) "Bedrock" else "Java"} ${ui.versionLabel})\n" +
+        val msg = "Astra Tool — Seed: ${ui.seedRaw} (${if (ui.isBedrock) "Bedrock" else "Java"} ${ui.versionLabel})\n" +
             "Dimensi: ${ui.dimension.label}\nKoordinat: /tp $x ${ui.yLevel} $z"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -113,8 +117,8 @@ fun MainScreen(vm: MapViewModel) {
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top Dimension Chips + Share Button (hidden in fullscreen)
-        AnimatedVisibility(visible = !ui.isFullscreen) {
+        // Top Dimension Chips + Share Button (guaranteed above map via zIndex + clipToBounds below)
+        AnimatedVisibility(visible = !ui.isFullscreen, modifier = Modifier.zIndex(10f)) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
@@ -156,21 +160,28 @@ fun MainScreen(vm: MapViewModel) {
             }
         }
 
-        // MAIN MAP / 3D FLY VIEWPORT
+        // MAIN MAP / HARDWARE OPENGL ES 3.0 VIEWPORT — clipped strictly inside bounds!
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .clipToBounds()
         ) {
-            if (ui.isFlyMode) {
-                Interactive3DFlyView(
-                    ui = ui,
-                    onDragCamera = { dy, dp -> vm.rotateFlyCamera(dy, dp) },
-                    onMoveJoystick = { fwd, str -> vm.moveFly(fwd, str) },
-                    onAltitudeStep = { d -> vm.setYLevel(ui.yLevel + d) },
-                    onSpeedStep = { d -> vm.adjustFlySpeed(d) },
-                    onExitFly = { vm.setFlyMode(false) },
-                    onTapBlock = { bx, bz, name -> vm.selectWorldPoint(bx, bz, name, "block") }
+            if (ui.is3DMode || ui.isFlyMode) {
+                Voxel3DGLView(
+                    terrain = ui.terrain3D,
+                    dimension = ui.dimension,
+                    yLevel = ui.yLevel,
+                    yawDeg = ui.cameraYawDeg,
+                    pitchDeg = ui.cameraPitchDeg,
+                    distance = ui.cameraDistance3D,
+                    isFlyMode = ui.isFlyMode,
+                    selectedX = ui.selectedPoint?.x,
+                    selectedY = ui.selectedPoint?.y,
+                    selectedZ = ui.selectedPoint?.z,
+                    selectedTitle = ui.selectedPoint?.title,
+                    onDragRotate = { dyaw, dpitch -> vm.rotateCamera3D(dyaw, dpitch) },
+                    onTapBlock = { bx, by, bz, name -> vm.selectBlock3D(bx, by, bz, name) }
                 )
             } else {
                 Interactive2DMapCanvas(
@@ -180,6 +191,18 @@ fun MainScreen(vm: MapViewModel) {
                     onPan = { dx, dy -> vm.panByPixels(dx, dy) },
                     onZoom = { factor -> vm.zoomBy(factor) },
                     onTapWorld = { bx, bz, title, cat -> vm.selectWorldPoint(bx, bz, title, cat) }
+                )
+            }
+
+            // Fly Mode Continuous Joystick + Altitude + Speed Bar
+            if (ui.isFlyMode) {
+                FlyOverlayControls(
+                    flySpeed = ui.flySpeed,
+                    hasSelection = ui.selectedPoint != null,
+                    onMoveFrame = { fwd, str, dt -> vm.moveFlyContinuous(fwd, str, dt) },
+                    onAltitudeStep = { d -> vm.setYLevel(ui.yLevel + d) },
+                    onSpeedStep = { d -> vm.adjustFlySpeed(d) },
+                    onExitFly = { vm.setFlyMode(false) }
                 )
             }
 
@@ -220,8 +243,28 @@ fun MainScreen(vm: MapViewModel) {
                 }
             }
 
+            // Quick "2D" pill when in Orbit 3D mode (non-fly)
+            if (ui.is3DMode && !ui.isFlyMode) {
+                Surface(
+                    onClick = { vm.exit3DTo2D() },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 12.dp, top = if (ui.yLevel != ui.surfaceApproxY) 56.dp else 12.dp)
+                ) {
+                    Text(
+                        text = "← Peta 2D",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             // Find Nearest Stepper (Previous / Next through 10 nearest)
-            if (ui.findResults.size > 1 && !ui.isFlyMode) {
+            if (ui.findResults.size > 1 && !ui.isFlyMode && !ui.is3DMode) {
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -280,7 +323,6 @@ fun MainScreen(vm: MapViewModel) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp)
                     ) {
-                        // Compass N with red north arrow
                         IconButton(onClick = { vm.resetNorth() }, modifier = Modifier.size(44.dp)) {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -309,10 +351,10 @@ fun MainScreen(vm: MapViewModel) {
                         ) {
                             Icon(Icons.Rounded.CameraAlt, contentDescription = "Screenshot", modifier = Modifier.size(20.dp))
                         }
-                        IconButton(onClick = { vm.zoomBy(1.35f) }, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = { vm.zoomBy(1.38f) }, modifier = Modifier.size(44.dp)) {
                             Icon(Icons.Rounded.Add, contentDescription = "Zoom In", modifier = Modifier.size(20.dp))
                         }
-                        IconButton(onClick = { vm.zoomBy(0.74f) }, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = { vm.zoomBy(0.72f) }, modifier = Modifier.size(44.dp)) {
                             Icon(Icons.Rounded.Remove, contentDescription = "Zoom Out", modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = { vm.resetView() }, modifier = Modifier.size(44.dp)) {
@@ -329,15 +371,54 @@ fun MainScreen(vm: MapViewModel) {
                 }
             }
 
-            // BOTTOM OVERLAY (2D Mode): Centered Fly Pill + Block/Point Selection Action Bar
-            if (!ui.isFlyMode) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 64.dp, bottom = 12.dp)
-                ) {
+            // BOTTOM-LEFT STACK: "3D in ... blocks" indicator + Fly Pill + Selection Action Bar + Scale Bar
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 64.dp, bottom = 10.dp)
+            ) {
+                // "3D in ... blocks" progress pill (2D mode when approaching threshold)
+                if (!ui.is3DMode && !ui.isFlyMode && prefs.show3dWhenZoomed && ui.blocksUntil3D in 1..1100) {
+                    val progress = (1f - (ui.blocksUntil3D / 1100f)).coerceIn(0.06f, 1f)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.width(172.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "3D in ${ui.blocksUntil3D} blocks",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(progress)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Centered Fly Pill (in 2D or Orbit 3D mode)
+                if (!ui.isFlyMode) {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Surface(
                             onClick = { vm.setFlyMode(true) },
@@ -356,71 +437,105 @@ fun MainScreen(vm: MapViewModel) {
                             }
                         }
                     }
+                }
 
-                    ui.selectedPoint?.let { sel ->
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            shadowElevation = 8.dp,
-                            modifier = Modifier.fillMaxWidth()
+                // Selection Action Bar — ALWAYS AVAILABLE in 2D, 3D, AND Fly Mode!
+                ui.selectedPoint?.let { sel ->
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = sel.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "X ${sel.x} · Y ${sel.y} · Z ${sel.z}",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            IconButton(
+                                onClick = { copyToClipboard("Koordinat", "${sel.x} ${sel.y} ${sel.z}") },
+                                modifier = Modifier.size(40.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = sel.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "X ${sel.x} · Y ${sel.y} · Z ${sel.z}",
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { copyToClipboard("Koordinat", "${sel.x} ${sel.y} ${sel.z}") },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Salin Koordinat", modifier = Modifier.size(18.dp))
-                                }
-                                Surface(
-                                    onClick = { copyToClipboard("TP", "/tp ${sel.x} ${sel.y} ${sel.z}") },
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest
-                                ) {
-                                    Text(
-                                        text = "/tp",
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { vm.toggleSelectedPin() },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (sel.isPinned) Icons.Rounded.Flag else Icons.Rounded.OutlinedFlag,
-                                        contentDescription = if (sel.isPinned) "Unpin" else "Pin",
-                                        tint = if (sel.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { vm.clearSelection() },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Tutup", modifier = Modifier.size(18.dp))
-                                }
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Salin Koordinat", modifier = Modifier.size(18.dp))
+                            }
+                            Surface(
+                                onClick = { copyToClipboard("TP", "/tp ${sel.x} ${sel.y} ${sel.z}") },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest
+                            ) {
+                                Text(
+                                    text = "/tp",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { vm.toggleSelectedPin() },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (sel.isPinned) Icons.Rounded.Flag else Icons.Rounded.OutlinedFlag,
+                                    contentDescription = if (sel.isPinned) "Unpin" else "Pin",
+                                    tint = if (sel.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { vm.clearSelection() },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Tutup", modifier = Modifier.size(18.dp))
                             }
                         }
+                    }
+                }
+
+                // Real-time Coordinate & Scale Bar (always shown in bottom-left)
+                val scaleLabel = if (ui.is3DMode || ui.isFlyMode) "2 blocks"
+                else when {
+                    ui.blocksPerPixel < 1.2f -> "25 blocks"
+                    ui.blocksPerPixel < 3.0f -> "50 blocks"
+                    ui.blocksPerPixel < 6.0f -> "100 blocks"
+                    else -> "250 blocks"
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.65f),
+                    contentColor = Color.White
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "X ${ui.centerX.roundToInt()} · Y ${ui.yLevel} · Z ${ui.centerZ.roundToInt()}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(34.dp)
+                                .height(6.dp)
+                                .border(1.dp, Color.White.copy(alpha = 0.85f))
+                        )
+                        Text(text = scaleLabel, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     }
                 }
             }
@@ -450,13 +565,12 @@ fun MainScreen(vm: MapViewModel) {
         }
 
         // BOTTOM CHROME: Expandable Seed Bar + 8-Item Material 3 Toolbar (hidden in fullscreen)
-        AnimatedVisibility(visible = !ui.isFullscreen) {
+        AnimatedVisibility(visible = !ui.isFullscreen, modifier = Modifier.zIndex(10f)) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Seed Bar (16dp input card)
                     Surface(
                         onClick = { vm.setActiveSheet(ActiveSheet.SEED) },
                         shape = RoundedCornerShape(16.dp),
@@ -489,7 +603,6 @@ fun MainScreen(vm: MapViewModel) {
                         }
                     }
 
-                    // 8-Item Horizontally Scrollable Material 3 Toolbar
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier

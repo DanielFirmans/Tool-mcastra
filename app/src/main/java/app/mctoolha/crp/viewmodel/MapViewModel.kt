@@ -2,6 +2,7 @@ package app.mctoolha.crp.viewmodel
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
@@ -11,6 +12,7 @@ import app.mctoolha.crp.data.PinEntity
 import app.mctoolha.crp.data.SettingsRepository
 import app.mctoolha.crp.data.UserPreferences
 import app.mctoolha.crp.engine.CubiomesNative
+import app.mctoolha.crp.gl.BlockTextureAtlas
 import app.mctoolha.crp.model.LootContainerItem
 import app.mctoolha.crp.model.MapStructureMarker
 import app.mctoolha.crp.model.McCatalog
@@ -33,9 +35,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.LinkedHashMap
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 
 enum class ActiveSheet {
     NONE, SEED, VERSIONS, FIND, STRUCTURES, LOOT, BIOMES, PINS, DISPLAY, GOTO, SLIME
@@ -49,6 +57,26 @@ data class Terrain3DData(
     val packedHeightAndColor: IntArray
 )
 
+data class TileKey(
+    val tx: Int,
+    val tz: Int,
+    val bpp: Int,
+    val dim: Int,
+    val yBucket: Int,
+    val flags: Int
+)
+
+data class RenderedTile(
+    val key: TileKey,
+    val bitmap: ImageBitmap
+)
+
+data class BiomeLabel(
+    val name: String,
+    val worldX: Int,
+    val worldZ: Int
+)
+
 data class MapUiState(
     val seedRaw: String = "-8293544266878610950",
     val seedLong: Long = -8293544266878610950L,
@@ -60,21 +88,21 @@ data class MapUiState(
     val centerZ: Float = 0f,
     val yLevel: Int = 74,
     val surfaceApproxY: Int = 74,
-    val blocksPerPixel: Float = 4f,
-    val cameraYawDeg: Float = 0f,
-    val cameraPitchDeg: Float = 38f,
+    val blocksPerPixel: Float = 2.5f,
+    val viewportWidthPx: Int = 720,
+    val viewportHeightPx: Int = 1080,
+    val cameraYawDeg: Float = 35f,
+    val cameraPitchDeg: Float = 34f,
+    val cameraDistance3D: Float = 40f,
+    val is3DMode: Boolean = false,
     val isFlyMode: Boolean = false,
     val flySpeed: Int = 32,
     val isFullscreen: Boolean = false,
     val ySliderExpanded: Boolean = false,
     val activeSheet: ActiveSheet = ActiveSheet.NONE,
-    val mapBitmap: ImageBitmap? = null,
-    val mapOriginX: Int = 0,
-    val mapOriginZ: Int = 0,
-    val mapRenderedBpp: Int = 4,
-    val mapBitmapWidth: Int = 1,
-    val mapBitmapHeight: Int = 1,
-    val isRendering: Boolean = false,
+    val visibleTiles: List<RenderedTile> = emptyList(),
+    val biomeLabels: List<BiomeLabel> = emptyList(),
+    val tileVersion: Int = 0,
     val worldSpawnX: Int = 0,
     val worldSpawnZ: Int = 0,
     val enabledStructures: Set<Int> = McCatalog.structures.filter { it.defaultEnabled }.map { it.cubiomesType }.toSet(),
@@ -89,31 +117,50 @@ data class MapUiState(
     val isSearching: Boolean = false,
     val slimeClusters: List<SlimeClusterResult> = emptyList(),
     val terrain3D: Terrain3DData? = null,
+    val customPackLoaded: Boolean = false,
     val toastMessage: String? = null
-)
+) {
+    /** Approximate horizontal span of the viewport in Minecraft blocks. */
+    val viewportBlocksWide: Int get() = (viewportWidthPx * blocksPerPixel * 0.42f).roundToInt().coerceAtLeast(1)
+
+    /** Remaining blocks before auto-entering 3D mode (threshold = 450 blocks). */
+    val blocksUntil3D: Int get() = (viewportBlocksWide - 450).coerceAtLeast(0)
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MapViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
     private val settingsRepo = SettingsRepository(application)
     private val pinDao = AppDatabase.getInstance(application).pinDao()
 
     val preferences: StateFlow<UserPreferences> = settingsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
 
-    private val _ui = MutableStateFlow(MapUiState())
+    private val _ui = MutableStateFlow(
+        MapUiState(customPackLoaded = BlockTextureAtlas.hasCustomPack(application))
+    )
     val ui: StateFlow<MapUiState> = _ui.asStateFlow()
 
-    val currentPins: StateFlow<List<PinEntity>> = combine(
-        _ui
-    ) { arr -> arr[0].seedLong to arr[0].dimension.cubiomesDim }
+    val currentPins: StateFlow<List<PinEntity>> = _ui
+        .combine(preferences) { s, _ -> s.seedLong to s.dimension.cubiomesDim }
         .flatMapLatest { (seed, dim) -> pinDao.observePins(seed, dim) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    private var renderJob: Job? = null
+    // LRU Tile Cache — keeps up to 110 crisp 128x128 tiles in memory for instant 60 FPS panning
+    private val tilePx = 128
+    private val tileCache: MutableMap<TileKey, ImageBitmap> = Collections.synchronizedMap(
+        object : LinkedHashMap<TileKey, ImageBitmap>(120, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TileKey, ImageBitmap>?): Boolean {
+                return size > 110
+            }
+        }
+    )
+    private val inFlightTiles = ConcurrentHashMap.newKeySet<TileKey>()
+
+    private var labelJob: Job? = null
+    private var structJob: Job? = null
     private var searchJob: Job? = null
     private var terrainJob: Job? = null
-    private var viewportW = 360
-    private var viewportH = 560
 
     init {
         viewModelScope.launch {
@@ -125,6 +172,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                     cur.versionLabel != prefs.versionLabel ||
                     cur.largeBiomes != prefs.largeBiomes
                 if (changedWorld) {
+                    clearTileCache()
                     _ui.update {
                         it.copy(
                             seedRaw = prefs.lastSeed,
@@ -136,17 +184,24 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     refreshWorldSpawn()
                 }
-                scheduleRender()
+                requestVisibleTiles()
+                scheduleOverlaysAndLabels()
             }
         }
         refreshWorldSpawn()
     }
 
+    private fun clearTileCache() {
+        tileCache.clear()
+        inFlightTiles.clear()
+    }
+
     fun updateViewportSize(widthPx: Int, heightPx: Int) {
-        if (widthPx > 32 && heightPx > 32 && (widthPx != viewportW || heightPx != viewportH)) {
-            viewportW = widthPx
-            viewportH = heightPx
-            scheduleRender(immediate = true)
+        val cur = _ui.value
+        if (widthPx > 32 && heightPx > 32 && (widthPx != cur.viewportWidthPx || heightPx != cur.viewportHeightPx)) {
+            _ui.update { it.copy(viewportWidthPx = widthPx, viewportHeightPx = heightPx) }
+            requestVisibleTiles()
+            scheduleOverlaysAndLabels()
         }
     }
 
@@ -175,12 +230,46 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 showSlimeChunks, dimUnhighlightedBiomes, show3dWhenZoomed,
                 showFpsCounter, flyRenderChunks, watermarkOnScreenshot
             )
-            scheduleRender(immediate = true)
+            if (showBiomeBorders != null || showChunkGrid != null || showSlimeChunks != null || dimUnhighlightedBiomes != null) {
+                clearTileCache()
+            }
+            requestVisibleTiles()
+            scheduleOverlaysAndLabels()
         }
+    }
+
+    fun importResourcePack(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val matched = BlockTextureAtlas.importResourcePackZip(appContext, uri)
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(customPackLoaded = BlockTextureAtlas.hasCustomPack(appContext)) }
+                if (matched > 0) {
+                    showToast("Resource Pack dimuat ($matched tekstur blok)")
+                } else {
+                    showToast("File .zip tidak berisi tekstur blok standar")
+                }
+            }
+        }
+    }
+
+    fun resetResourcePack() {
+        viewModelScope.launch(Dispatchers.IO) {
+            BlockTextureAtlas.clearCustomPack(appContext)
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(customPackLoaded = false) }
+                showToast("Kembali ke tekstur bawaan Astra Tool")
+            }
+        }
+    }
+
+    fun randomizeSeed(): String {
+        val r = Random.nextLong()
+        return r.toString()
     }
 
     fun loadWorld(seedRaw: String, isBedrock: Boolean, versionLabel: String, largeBiomes: Boolean) {
         val parsed = SeedUtils.parseSeed(seedRaw)
+        clearTileCache()
         _ui.update {
             it.copy(
                 seedRaw = seedRaw.ifBlank { "0" },
@@ -198,8 +287,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepo.saveWorldConfig(seedRaw.ifBlank { "0" }, isBedrock, versionLabel, largeBiomes)
         }
         refreshWorldSpawn()
-        scheduleRender(immediate = true)
-        if (_ui.value.isFlyMode) refreshTerrain3D()
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
+        if (_ui.value.is3DMode || _ui.value.isFlyMode) refreshTerrain3D()
     }
 
     private fun refreshWorldSpawn() {
@@ -214,6 +304,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDimension(dim: McDimension) {
+        clearTileCache()
         _ui.update {
             it.copy(
                 dimension = dim,
@@ -221,8 +312,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 findResults = emptyList()
             )
         }
-        scheduleRender(immediate = true)
-        if (_ui.value.isFlyMode) refreshTerrain3D()
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
+        if (_ui.value.is3DMode || _ui.value.isFlyMode) refreshTerrain3D()
     }
 
     fun setActiveSheet(sheet: ActiveSheet) {
@@ -247,16 +339,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 selectedPoint = it.selectedPoint?.copy(y = clamped)
             )
         }
-        scheduleRender()
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
     }
 
-    fun jumpToSurface() {
-        setYLevel(_ui.value.surfaceApproxY)
-    }
-
-    fun jumpToUnderground() {
-        setYLevel(-28)
-    }
+    fun jumpToSurface() { setYLevel(_ui.value.surfaceApproxY) }
+    fun jumpToUnderground() { setYLevel(-28) }
 
     fun panByPixels(dxPx: Float, dyPx: Float) {
         _ui.update { s ->
@@ -265,15 +353,44 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 centerZ = s.centerZ - dyPx * s.blocksPerPixel
             )
         }
-        scheduleRender()
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
     }
 
     fun zoomBy(factor: Float) {
-        _ui.update { s ->
-            val next = (s.blocksPerPixel / factor).coerceIn(0.5f, 48f)
-            s.copy(blocksPerPixel = next)
+        val prefs = preferences.value
+        val cur = _ui.value
+        if (cur.is3DMode || cur.isFlyMode) {
+            val nextDist = (cur.cameraDistance3D / factor).coerceIn(10f, 110f)
+            if (nextDist >= 106f && !cur.isFlyMode) {
+                // Smooth auto-return from 3D back to 2D when zooming far out
+                _ui.update { it.copy(is3DMode = false, blocksPerPixel = 2.6f, cameraDistance3D = 42f) }
+                requestVisibleTiles()
+                scheduleOverlaysAndLabels()
+            } else {
+                _ui.update { it.copy(cameraDistance3D = nextDist) }
+            }
+            return
         }
-        scheduleRender()
+
+        val nextBpp = (cur.blocksPerPixel / factor).coerceIn(0.45f, 32f)
+        val span = (cur.viewportWidthPx * nextBpp * 0.42f).roundToInt()
+        if (prefs.show3dWhenZoomed && span < 450 && factor > 1f) {
+            // Auto-enter 3D mode when zooming in closer than ~450 blocks
+            _ui.update {
+                it.copy(
+                    blocksPerPixel = nextBpp,
+                    is3DMode = true,
+                    cameraDistance3D = 44f
+                )
+            }
+            refreshTerrain3D()
+            return
+        }
+
+        _ui.update { it.copy(blocksPerPixel = nextBpp) }
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
     }
 
     fun resetNorth() {
@@ -286,12 +403,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             s.copy(
                 centerX = s.worldSpawnX.toFloat(),
                 centerZ = s.worldSpawnZ.toFloat(),
-                blocksPerPixel = 4f,
-                cameraYawDeg = 0f
+                blocksPerPixel = 2.5f,
+                cameraYawDeg = 35f,
+                cameraPitchDeg = 34f,
+                cameraDistance3D = 40f,
+                is3DMode = false,
+                isFlyMode = false
             )
         }
-        scheduleRender(immediate = true)
-        if (_ui.value.isFlyMode) refreshTerrain3D()
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
     }
 
     fun toggleFullscreen() {
@@ -302,31 +423,49 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update {
             it.copy(
                 isFlyMode = enabled,
+                is3DMode = if (enabled) true else it.is3DMode,
+                cameraPitchDeg = if (enabled) 12f else 34f,
                 activeSheet = if (enabled) ActiveSheet.NONE else it.activeSheet
             )
         }
         if (enabled) refreshTerrain3D()
     }
 
+    fun exit3DTo2D() {
+        _ui.update {
+            it.copy(
+                is3DMode = false,
+                isFlyMode = false,
+                blocksPerPixel = 2.6f
+            )
+        }
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
+    }
+
     fun adjustFlySpeed(delta: Int) {
         _ui.update { it.copy(flySpeed = (it.flySpeed + delta).coerceIn(4, 128)) }
     }
 
-    fun moveFly(forward: Float, strafe: Float) {
+    fun moveFlyContinuous(forward: Float, strafe: Float, dtSeconds: Float) {
+        if (abs(forward) < 0.02f && abs(strafe) < 0.02f) return
         val s = _ui.value
         val rad = Math.toRadians(s.cameraYawDeg.toDouble())
-        val step = s.flySpeed * 0.16f
-        val dx = (sin(rad) * forward + cos(rad) * strafe).toFloat() * step
-        val dz = (-cos(rad) * forward + sin(rad) * strafe).toFloat() * step
+        val dist = s.flySpeed * dtSeconds
+        val dx = (sin(rad) * forward + cos(rad) * strafe).toFloat() * dist
+        val dz = (-cos(rad) * forward + sin(rad) * strafe).toFloat() * dist
         _ui.update { it.copy(centerX = it.centerX + dx, centerZ = it.centerZ + dz) }
-        refreshTerrain3D()
+        val td = s.terrain3D
+        if (td == null || abs(s.centerX - td.centerX) > 28f || abs(s.centerZ - td.centerZ) > 28f) {
+            refreshTerrain3D()
+        }
     }
 
-    fun rotateFlyCamera(deltaYaw: Float, deltaPitch: Float) {
+    fun rotateCamera3D(deltaYaw: Float, deltaPitch: Float) {
         _ui.update {
             it.copy(
                 cameraYawDeg = (it.cameraYawDeg + deltaYaw) % 360f,
-                cameraPitchDeg = (it.cameraPitchDeg + deltaPitch).coerceIn(15f, 80f)
+                cameraPitchDeg = (it.cameraPitchDeg + deltaPitch).coerceIn(if (it.isFlyMode) -35f else 18f, 78f)
             )
         }
     }
@@ -340,8 +479,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         selectWorldPoint(x, z)
-        scheduleRender(immediate = true)
-        if (_ui.value.isFlyMode) refreshTerrain3D()
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
+        if (_ui.value.is3DMode || _ui.value.isFlyMode) refreshTerrain3D()
     }
 
     fun goToWorldSpawn() {
@@ -349,22 +489,40 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         goToCoordinates(s.worldSpawnX, s.worldSpawnZ)
     }
 
+    fun selectBlock3D(x: Int, y: Int, z: Int, blockName: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val existingPin = currentPins.value.firstOrNull {
+                abs(it.x - x) <= 4 && abs(it.z - z) <= 4
+            }
+            _ui.update {
+                it.copy(
+                    selectedPoint = SelectedPoint(
+                        title = existingPin?.name ?: blockName,
+                        x = x,
+                        y = y,
+                        z = z,
+                        category = "block",
+                        isPinned = existingPin != null,
+                        pinId = existingPin?.id
+                    )
+                )
+            }
+        }
+    }
+
     fun selectWorldPoint(blockX: Int, blockZ: Int, customTitle: String? = null, category: String = "point") {
         val s = _ui.value
         val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
         viewModelScope.launch(Dispatchers.Default) {
             val title = customTitle ?: run {
-                if (s.isFlyMode && s.yLevel < 55) "Stone"
-                else {
-                    val bId = CubiomesNative.getBiomeAt(
-                        s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes,
-                        blockX, s.yLevel, blockZ
-                    )
-                    SeedUtils.formatBiomeName(CubiomesNative.getBiomeName(ver.cubiomesMc, bId))
-                }
+                val bId = CubiomesNative.getBiomeAt(
+                    s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes,
+                    blockX, s.yLevel, blockZ
+                )
+                SeedUtils.formatBiomeName(CubiomesNative.getBiomeName(ver.cubiomesMc, bId))
             }
             val existingPin = currentPins.value.firstOrNull {
-                kotlin.math.abs(it.x - blockX) <= 8 && kotlin.math.abs(it.z - blockZ) <= 8
+                abs(it.x - blockX) <= 8 && abs(it.z - blockZ) <= 8
             }
             _ui.update {
                 it.copy(
@@ -382,9 +540,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearSelection() {
-        _ui.update { it.copy(selectedPoint = null) }
-    }
+    fun clearSelection() { _ui.update { it.copy(selectedPoint = null) } }
 
     fun toggleSelectedPin() {
         val sel = _ui.value.selectedPoint ?: return
@@ -423,20 +579,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun renamePin(pin: PinEntity, newName: String) {
-        if (newName.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            pinDao.renamePin(pin.id, newName.trim())
-            showToast("Nama pin diperbarui")
-        }
-    }
-
     fun toggleStructure(type: Int) {
         _ui.update { s ->
             val next = if (type in s.enabledStructures) s.enabledStructures - type else s.enabledStructures + type
             s.copy(enabledStructures = next)
         }
-        scheduleRender(immediate = true)
+        scheduleOverlaysAndLabels()
     }
 
     fun setStructuresPreset(preset: String) {
@@ -448,34 +596,32 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             else -> allForDim.filter { it.defaultEnabled }.map { it.cubiomesType }.toSet()
         }
         _ui.update { it.copy(enabledStructures = next) }
-        scheduleRender(immediate = true)
+        scheduleOverlaysAndLabels()
     }
 
     fun toggleShowStructuresGlobal(enabled: Boolean) {
         _ui.update { it.copy(showStructuresGlobal = enabled) }
-        scheduleRender(immediate = true)
+        scheduleOverlaysAndLabels()
     }
 
     fun toggleBiomeHighlight(biomeId: Int) {
+        clearTileCache()
         _ui.update { s ->
             val next = if (biomeId in s.highlightedBiomes) s.highlightedBiomes - biomeId else s.highlightedBiomes + biomeId
             s.copy(highlightedBiomes = next)
         }
-        scheduleRender(immediate = true)
+        requestVisibleTiles()
     }
 
     fun clearBiomeHighlights() {
+        clearTileCache()
         _ui.update { it.copy(highlightedBiomes = emptySet()) }
-        scheduleRender(immediate = true)
+        requestVisibleTiles()
     }
 
     fun toggleLootContainer(key: String) {
         _ui.update { s ->
-            s.copy(
-                lootContainers = s.lootContainers.map {
-                    if (it.key == key) it.copy(enabled = !it.enabled) else it
-                }
-            )
+            s.copy(lootContainers = s.lootContainers.map { if (it.key == key) it.copy(enabled = !it.enabled) else it })
         }
     }
 
@@ -498,17 +644,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             val list = mutableListOf<SelectedPoint>()
             var i = 0
             while (i + 2 < raw.size) {
-                val x = raw[i]
-                val z = raw[i + 1]
-                list.add(
-                    SelectedPoint(
-                        title = item?.name ?: "Structure",
-                        x = x,
-                        y = s.yLevel,
-                        z = z,
-                        category = item?.key ?: "structure"
-                    )
-                )
+                list.add(SelectedPoint(item?.name ?: "Structure", raw[i], s.yLevel, raw[i + 1], item?.key ?: "structure"))
                 i += 3
             }
             withContext(Dispatchers.Main) {
@@ -525,7 +661,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                             activeSheet = ActiveSheet.NONE
                         )
                     }
-                    scheduleRender(immediate = true)
+                    requestVisibleTiles()
+                    scheduleOverlaysAndLabels()
                     showToast("Ditemukan ${list.size} ${first.title} terdekat")
                 } else {
                     _ui.update { it.copy(isSearching = false) }
@@ -558,7 +695,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                             activeSheet = ActiveSheet.NONE
                         )
                     }
-                    scheduleRender(immediate = true)
+                    requestVisibleTiles()
+                    scheduleOverlaysAndLabels()
                     showToast("$biomeName ditemukan di (${pt.x}, ${pt.z})")
                 } else {
                     _ui.update { it.copy(isSearching = false) }
@@ -581,7 +719,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 selectedPoint = target
             )
         }
-        scheduleRender(immediate = true)
+        requestVisibleTiles()
+        scheduleOverlaysAndLabels()
     }
 
     fun searchSlimeClusters(w: Int, h: Int, maxDist: Int) {
@@ -600,11 +739,6 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun cancelSearch() {
-        searchJob?.cancel()
-        _ui.update { it.copy(isSearching = false) }
-    }
-
     fun showToast(msg: String) {
         _ui.update { it.copy(toastMessage = msg) }
         viewModelScope.launch {
@@ -613,82 +747,161 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scheduleRender(immediate: Boolean = false) {
-        renderJob?.cancel()
-        renderJob = viewModelScope.launch(Dispatchers.Default) {
-            if (!immediate) delay(35)
-            val s = _ui.value
-            val prefs = preferences.value
-            val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
+    private fun chooseTileBppTier(bpp: Float): Int = when {
+        bpp <= 2.2f -> 2
+        bpp <= 5.0f -> 4
+        bpp <= 10.5f -> 8
+        bpp <= 22.0f -> 16
+        else -> 32
+    }
 
-            // Downsample render canvas to ~220px wide for instant smooth interaction on any phone
-            val targetW = 220
-            val aspect = (viewportH.toFloat() / viewportW.coerceAtLeast(1)).coerceIn(0.6f, 2.4f)
-            val targetH = (targetW * aspect).roundToInt().coerceIn(140, 460)
-            val bppInt = (s.blocksPerPixel * (viewportW.toFloat() / targetW)).roundToInt().coerceAtLeast(1)
+    private fun requestVisibleTiles() {
+        val s = _ui.value
+        if (s.is3DMode || s.isFlyMode) return
+        val prefs = preferences.value
+        val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
 
-            val originX = (s.centerX - (targetW / 2f) * bppInt).roundToInt()
-            val originZ = (s.centerZ - (targetH / 2f) * bppInt).roundToInt()
+        val bppTier = chooseTileBppTier(s.blocksPerPixel * 2.2f)
+        val tileWorldBlocks = tilePx * bppTier
+        val halfW = (s.viewportWidthPx / 2f) * s.blocksPerPixel
+        val halfH = (s.viewportHeightPx / 2f) * s.blocksPerPixel
 
-            val hlArr = if (s.highlightedBiomes.isEmpty()) null else s.highlightedBiomes.toIntArray()
-            val pixels = CubiomesNative.renderBiomeTile(
-                seed = s.seedLong,
-                mcVersion = ver.cubiomesMc,
-                dim = s.dimension.cubiomesDim,
-                largeBiomes = s.largeBiomes,
-                isBedrock = s.isBedrock,
-                startBlockX = originX,
-                startBlockZ = originZ,
-                yLevel = s.yLevel,
-                blocksPerPixel = bppInt,
-                widthPx = targetW,
-                heightPx = targetH,
-                showBorders = prefs.showBiomeBorders,
-                showSlimeChunks = prefs.showSlimeChunks,
-                showChunkGrid = prefs.showChunkGrid,
-                highlightBiomes = hlArr,
-                dimUnhighlighted = prefs.dimUnhighlightedBiomes
-            )
+        val txMin = floor((s.centerX - halfW) / tileWorldBlocks).toInt()
+        val txMax = floor((s.centerX + halfW) / tileWorldBlocks).toInt()
+        val tzMin = floor((s.centerZ - halfH) / tileWorldBlocks).toInt()
+        val tzMax = floor((s.centerZ + halfH) / tileWorldBlocks).toInt()
 
-            val img = if (pixels != null && pixels.size == targetW * targetH) {
-                Bitmap.createBitmap(pixels, targetW, targetH, Bitmap.Config.ARGB_8888).asImageBitmap()
-            } else null
+        val flags = (if (prefs.showBiomeBorders) 1 else 0) or
+            (if (prefs.showSlimeChunks) 2 else 0) or
+            (if (prefs.showChunkGrid) 4 else 0) or
+            (if (prefs.dimUnhighlightedBiomes) 8 else 0)
+        val yBucket = s.yLevel / 16
+        val hlArr = if (s.highlightedBiomes.isEmpty()) null else s.highlightedBiomes.toIntArray()
 
-            // Structures inside visible bounds
-            val markers = if (s.showStructuresGlobal && s.enabledStructures.isNotEmpty()) {
-                val maxX = originX + targetW * bppInt
-                val maxZ = originZ + targetH * bppInt
-                val includeSh = -100 in s.enabledStructures
-                val typesArr = s.enabledStructures.filter { it >= 0 }.toIntArray()
-                val raw = CubiomesNative.findStructuresInArea(
-                    s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes,
-                    originX, originZ, maxX, maxZ, typesArr, includeSh
-                )
-                val out = mutableListOf<MapStructureMarker>()
-                var i = 0
-                while (i + 3 < raw.size) {
-                    val t = raw[i]
-                    val info = McCatalog.structures.firstOrNull { it.cubiomesType == t }
-                    if (info != null) {
-                        out.add(MapStructureMarker(t, info.name, info.key, raw[i + 1], raw[i + 2], raw[i + 3]))
-                    }
-                    i += 4
+        val ready = mutableListOf<RenderedTile>()
+        val missing = mutableListOf<TileKey>()
+
+        for (tz in tzMin..tzMax) {
+            for (tx in txMin..txMax) {
+                val key = TileKey(tx, tz, bppTier, s.dimension.cubiomesDim, yBucket, flags)
+                val cached = tileCache[key]
+                if (cached != null) {
+                    ready.add(RenderedTile(key, cached))
+                } else {
+                    missing.add(key)
                 }
-                out
-            } else emptyList()
-
-            _ui.update {
-                it.copy(
-                    mapBitmap = img ?: it.mapBitmap,
-                    mapOriginX = originX,
-                    mapOriginZ = originZ,
-                    mapRenderedBpp = bppInt,
-                    mapBitmapWidth = targetW,
-                    mapBitmapHeight = targetH,
-                    structureMarkers = markers,
-                    isRendering = false
-                )
             }
+        }
+
+        // Immediately publish cached tiles so pan/zoom never flashes black
+        _ui.update { it.copy(visibleTiles = ready, tileVersion = it.tileVersion + 1) }
+
+        // Dispatch missing tiles in parallel (non-blocking, deduplicated via inFlightTiles)
+        for (key in missing) {
+            if (!inFlightTiles.add(key)) continue
+            viewModelScope.launch(Dispatchers.Default) {
+                try {
+                    val startX = key.tx * tilePx * key.bpp
+                    val startZ = key.tz * tilePx * key.bpp
+                    val pixels = CubiomesNative.renderBiomeTile(
+                        seed = s.seedLong,
+                        mcVersion = ver.cubiomesMc,
+                        dim = key.dim,
+                        largeBiomes = s.largeBiomes,
+                        isBedrock = s.isBedrock,
+                        startBlockX = startX,
+                        startBlockZ = startZ,
+                        yLevel = s.yLevel,
+                        blocksPerPixel = key.bpp,
+                        widthPx = tilePx,
+                        heightPx = tilePx,
+                        showBorders = prefs.showBiomeBorders,
+                        showSlimeChunks = prefs.showSlimeChunks,
+                        showChunkGrid = prefs.showChunkGrid,
+                        highlightBiomes = hlArr,
+                        dimUnhighlighted = prefs.dimUnhighlightedBiomes
+                    )
+                    if (pixels != null && pixels.size == tilePx * tilePx) {
+                        val img = Bitmap.createBitmap(pixels, tilePx, tilePx, Bitmap.Config.ARGB_8888).asImageBitmap()
+                        tileCache[key] = img
+                        val cur = _ui.value
+                        if (cur.seedLong == s.seedLong && cur.dimension.cubiomesDim == key.dim) {
+                            _ui.update { st ->
+                                val list = (st.visibleTiles.filterNot { it.key == key } + RenderedTile(key, img))
+                                st.copy(visibleTiles = list, tileVersion = st.tileVersion + 1)
+                            }
+                        }
+                    }
+                } finally {
+                    inFlightTiles.remove(key)
+                }
+            }
+        }
+    }
+
+    private fun scheduleOverlaysAndLabels() {
+        val s = _ui.value
+        val prefs = preferences.value
+        val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
+
+        val halfW = (s.viewportWidthPx / 2f) * s.blocksPerPixel
+        val halfH = (s.viewportHeightPx / 2f) * s.blocksPerPixel
+        val minX = (s.centerX - halfW).roundToInt()
+        val maxX = (s.centerX + halfW).roundToInt()
+        val minZ = (s.centerZ - halfH).roundToInt()
+        val maxZ = (s.centerZ + halfH).roundToInt()
+
+        // Biome labels sampling
+        labelJob?.cancel()
+        labelJob = viewModelScope.launch(Dispatchers.Default) {
+            if (!prefs.showBiomeLabels) {
+                _ui.update { it.copy(biomeLabels = emptyList()) }
+                return@launch
+            }
+            delay(60)
+            val cols = 5
+            val rows = 6
+            val seen = mutableSetOf<Int>()
+            val labels = mutableListOf<BiomeLabel>()
+            for (r in 1 until rows) {
+                val wz = minZ + ((maxZ - minZ) * r) / rows
+                for (c in 1 until cols) {
+                    val wx = minX + ((maxX - minX) * c) / cols
+                    val bId = CubiomesNative.getBiomeAt(s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes, wx, s.yLevel, wz)
+                    if (bId >= 0 && seen.add(bId)) {
+                        val name = SeedUtils.formatBiomeName(CubiomesNative.getBiomeName(ver.cubiomesMc, bId))
+                        labels.add(BiomeLabel(name, wx, wz))
+                    }
+                }
+            }
+            _ui.update { it.copy(biomeLabels = labels) }
+        }
+
+        // Structure markers
+        structJob?.cancel()
+        structJob = viewModelScope.launch(Dispatchers.Default) {
+            delay(60)
+            if (!s.showStructuresGlobal || s.enabledStructures.isEmpty()) {
+                _ui.update { it.copy(structureMarkers = emptyList()) }
+                return@launch
+            }
+            val includeSh = -100 in s.enabledStructures
+            val typesArr = s.enabledStructures.filter { it >= 0 }.toIntArray()
+            val raw = CubiomesNative.findStructuresInArea(
+                s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes,
+                minX, minZ, maxX, maxZ, typesArr, includeSh
+            )
+            val out = mutableListOf<MapStructureMarker>()
+            var i = 0
+            while (i + 3 < raw.size) {
+                val t = raw[i]
+                val info = McCatalog.structures.firstOrNull { it.cubiomesType == t }
+                if (info != null) {
+                    out.add(MapStructureMarker(t, info.name, info.key, raw[i + 1], raw[i + 2], raw[i + 3]))
+                }
+                i += 4
+            }
+            _ui.update { it.copy(structureMarkers = out) }
         }
     }
 
@@ -698,8 +911,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             val s = _ui.value
             val prefs = preferences.value
             val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
-            val grid = (prefs.flyRenderChunks * 5).coerceIn(28, 56)
-            val step = 4
+            val grid = (prefs.flyRenderChunks * 7).coerceIn(44, 68)
+            val step = 1
             val cx = s.centerX.roundToInt()
             val cz = s.centerZ.roundToInt()
             val raw = CubiomesNative.getTerrainGrid(

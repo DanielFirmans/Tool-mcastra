@@ -1,20 +1,23 @@
-# Tool Map for Minecraft (`Tool-mcastra`)
+# Astra Tool (`Tool-mcastra`)
 
-Aplikasi Android **100% offline** untuk menjelajahi *seed* Minecraft (**Java & Bedrock**) dengan tampilan **Material You (Material Design 3)**, ditenagai langsung oleh library C **`cubiomes`** (MIT) secara *native* via Android NDK/JNI.
+Aplikasi Android **100% offline** untuk menjelajahi *seed* Minecraft (**Java & Bedrock**) dengan tampilan **Material You (Material Design 3)**, ditenagai oleh **`cubiomes`** (MIT) secara *native* via NDK/JNI serta **engine voxel 3D OpenGL ES 3.0**.
 
+- **Nama Aplikasi:** `Astra Tool`
 - **Application ID:** `app.mctoolha.crp`
+- **Versi:** `2.0.0`
 - **Min SDK:** Android 8.0 (API 26) · **Target SDK:** Android 15 (API 35)
 - **Arsitektur Native:** `arm64-v8a`, `armeabi-v7a`, `x86_64`
 
-## Fitur Utama
-- **Material You (M3) & 4 Tema Tersimpan:** *Ikuti sistem*, *Terang*, *Gelap (M3)*, dan **AMOLED (`#000000`)** dengan **Dynamic Color** (Android 12+, tetap aktif di AMOLED) serta warna cadangan untuk Android versi lama.
-- **Peta Bioma 2D Interaktif:** Geser (*pan*) 1 jari, *pinch-to-zoom* 2 jari, tap titik/struktur/pin, *biome borders*, *chunk grid*, dan *slime chunk overlay*.
-- **Y-Slider Vertikal:** Bingkai kuning dengan garis referensi `Surface`, arsiran kuning rentang ketinggian, serta tombol cepat `Surface` & `Underground`.
-- **Mode 3D & Fly Mode:** Visualisasi *voxel terrain* dari data elevasi `cubiomes`, *cutaway* bawah tanah mengikuti level `Y`, kontrol *virtual joystick*, tombol naik/turun, dan pengatur kecepatan (`blok/s`).
-- **35+ Struktur & Pencari Terdekat (`Find`):** Filter bioma & struktur (termasuk varian *Village*), navigasi 10 hasil terdekat (`Previous / Next`).
-- **Pin & Unpin Offline:** Tersimpan lokal di database **Room (SQLite)** per *seed* & dimensi, lengkap dengan salin koordinat & perintah `/tp X Y Z`.
-- **Slime Base Terintegrasi:** Pencari *cluster* `2×2` / `3×3` / `4×4` untuk Java & Bedrock.
-- **Tanpa iklan & tanpa akun:** 100% berjalan lokal di perangkat.
+## Pembaruan Utama v2.0.0
+- **Rename → `Astra Tool`**.
+- **Fix Top Bar Terpotong:** Viewport peta kini memakai `.clipToBounds()` + `zIndex` sehingga tab `Overworld / Nether / The End` selalu utuh di atas peta.
+- **Tiled Map Engine (`128×128` + LRU RAM Cache) & Native Generator Cache:** Tidak ada lagi layar hitam saat *pan/zoom* cepat, geser peta jauh lebih responsif dan paralel.
+- **Palet Warna Lembut + Label Nama Bioma:** Laut biru slate, sungai biru cerah, pantai krem pasir, border tipis `1px`, dan nama bioma putih ber-outline hitam (`Forest`, `Taiga`, `River`, dll.).
+- **Indikator `3D in … blocks` + Auto-Transisi Zoom 2D ↔ 3D** serta **Bar Koordinat & Skala Jarak** di kiri bawah.
+- **Engine Voxel 3D `OpenGL ES 3.0`:** *Face-culled* chunk mesh, tekstur *pixel-art* `GL_NEAREST`, tebing batu/tanah, air, pohon bioma prosedural (*Oak, Spruce, Birch*), pencahayaan per-sisi, kabut jarak, *cutaway* level `Y`, dan *raycast* tap blok dengan outline biru muda.
+- **Fly Mode Responsif:** Virtual joystick kontinu (`withFrameNanos`), tombol naik/turun, zoom `+`/`−` aktif di 3D, dan **Selection Action Bar** tetap tampil di mode 3D & Fly.
+- **Impor Resource Pack Lokal (`.zip`):** Di menu **Display**, dukung impor file `.zip` format standar `assets/minecraft/textures/block/` secara 100% offline.
+- **Random Seed Button** & **Zoom Culling Ikon Struktur** (berbingkai putih/gelap kontras).
 
 ## Build Lokal
 ```bash

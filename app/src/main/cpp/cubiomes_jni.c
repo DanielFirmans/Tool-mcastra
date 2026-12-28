@@ -10,28 +10,140 @@
 #include "util.h"
 #include "biomes.h"
 
-#define LOG_TAG "CubiomesJNI"
+#define LOG_TAG "AstraCubiomes"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+// Thread-local persistent generator cache to avoid expensive setupGenerator/applySeed per tile
+typedef struct {
+    int initialized;
+    int mc;
+    int dim;
+    uint32_t flags;
+    uint64_t seed;
+    Generator g;
+    SurfaceNoise sn;
+    int snInit;
+    uint64_t snSeed;
+    int snDim;
+} CachedGen;
+
+static _Thread_local CachedGen tls_gen = {0};
+
+static Generator *getCachedGenerator(int mc, int dim, uint32_t flags, uint64_t seed) {
+    if (mc <= MC_UNDEF || mc > MC_NEWEST) mc = MC_NEWEST;
+    if (!tls_gen.initialized || tls_gen.mc != mc || tls_gen.flags != flags) {
+        setupGenerator(&tls_gen.g, mc, flags);
+        tls_gen.mc = mc;
+        tls_gen.flags = flags;
+        tls_gen.dim = 9999; // force applySeed
+        tls_gen.initialized = 1;
+    }
+    if (tls_gen.dim != dim || tls_gen.seed != seed) {
+        applySeed(&tls_gen.g, dim, seed);
+        tls_gen.dim = dim;
+        tls_gen.seed = seed;
+    }
+    return &tls_gen.g;
+}
+
+static SurfaceNoise *getCachedSurfaceNoise(int dim, uint64_t seed) {
+    if (!tls_gen.snInit || tls_gen.snDim != dim || tls_gen.snSeed != seed) {
+        initSurfaceNoise(&tls_gen.sn, dim, seed);
+        tls_gen.snDim = dim;
+        tls_gen.snSeed = seed;
+        tls_gen.snInit = 1;
+    }
+    return &tls_gen.sn;
+}
 
 static unsigned char g_biomeColors[256][3];
 static int g_colorsReady = 0;
 
-static void ensureColors(void) {
-    if (!g_colorsReady) {
-        initBiomeColors(g_biomeColors);
-        g_colorsReady = 1;
+static void setRgb(int id, unsigned char r, unsigned char g, unsigned char b) {
+    if (id >= 0 && id < 256) {
+        g_biomeColors[id][0] = r;
+        g_biomeColors[id][1] = g;
+        g_biomeColors[id][2] = b;
     }
 }
 
-static int clampMcVersion(int mc) {
-    if (mc <= MC_UNDEF || mc > MC_NEWEST) {
-        return MC_NEWEST;
-    }
-    return mc;
+// Tuned softer, high-readability biome palette inspired by modern seed map viewers
+static void ensureColors(void) {
+    if (g_colorsReady) return;
+    initBiomeColors(g_biomeColors);
+
+    // Oceans & Rivers — readable slate blue oceans, bright azure rivers
+    setRgb(ocean,                 0x3D, 0x67, 0x99);
+    setRgb(deep_ocean,            0x2B, 0x4C, 0x78);
+    setRgb(cold_ocean,            0x3E, 0x60, 0xA8);
+    setRgb(deep_cold_ocean,       0x2A, 0x45, 0x80);
+    setRgb(frozen_ocean,          0x6B, 0x8F, 0xC4);
+    setRgb(deep_frozen_ocean,     0x49, 0x6A, 0x9E);
+    setRgb(lukewarm_ocean,        0x2E, 0x7E, 0xA8);
+    setRgb(deep_lukewarm_ocean,   0x21, 0x5D, 0x82);
+    setRgb(warm_ocean,            0x32, 0x99, 0xB8);
+    setRgb(river,                 0x3D, 0x73, 0xE6);
+    setRgb(frozen_river,          0x8A, 0xB4, 0xE6);
+
+    // Shores & Beaches — soft warm sand cream
+    setRgb(beach,                 0xEB, 0xDC, 0x91);
+    setRgb(snowy_beach,           0xE8, 0xEC, 0xDC);
+    setRgb(stone_shore,           0x8E, 0x94, 0x98);
+
+    // Forests & Plains — harmonious greens/teals/olives
+    setRgb(plains,                0x8C, 0xB8, 0x58);
+    setRgb(sunflower_plains,      0xB2, 0xCC, 0x66);
+    setRgb(forest,                0x2B, 0x8C, 0x44);
+    setRgb(flower_forest,         0x4A, 0xA8, 0x5E);
+    setRgb(birch_forest,          0x58, 0xA1, 0x5C);
+    setRgb(dark_forest,           0x32, 0x5C, 0x26);
+    setRgb(taiga,                 0x31, 0x7F, 0x70);
+    setRgb(snowy_taiga,           0x4F, 0x80, 0x7A);
+    setRgb(giant_tree_taiga,      0x4D, 0x70, 0x57);
+    setRgb(wooded_mountains,      0x8F, 0x96, 0x6A); // Windswept Forest
+    setRgb(mountains,             0x70, 0x75, 0x7A); // Windswept Hills
+    setRgb(jungle,                0x4E, 0x8A, 0x28);
+    setRgb(bamboo_jungle,         0x6B, 0x9E, 0x2B);
+    setRgb(jungle_edge,           0x68, 0x9E, 0x3D);
+    setRgb(swamp,                 0x4E, 0x7A, 0x5C);
+    setRgb(mangrove_swamp,        0x3C, 0x7D, 0x63);
+    setRgb(meadow,                0x7D, 0xB0, 0x68);
+    setRgb(cherry_grove,          0xF2, 0xA7, 0xCA);
+    setRgb(savanna,               0xC2, 0xB3, 0x62);
+    setRgb(savanna_plateau,       0xB0, 0xA2, 0x5E);
+    setRgb(desert,                0xE3, 0xCE, 0x7B);
+    setRgb(badlands,              0xC9, 0x66, 0x34);
+    setRgb(wooded_badlands_plateau, 0x9C, 0x7A, 0x4C);
+    setRgb(snowy_tundra,          0xE6, 0xED, 0xF0);
+    setRgb(ice_spikes,            0xB2, 0xDB, 0xEB);
+    setRgb(mushroom_fields,       0xA6, 0x5A, 0xB0);
+    setRgb(grove,                 0xC8, 0xDC, 0xD4);
+    setRgb(snowy_slopes,          0xD6, 0xE6, 0xEC);
+    setRgb(jagged_peaks,          0xB8, 0xC2, 0xC9);
+    setRgb(frozen_peaks,          0xCF, 0xDE, 0xE8);
+    setRgb(stony_peaks,           0x8C, 0x91, 0x96);
+    setRgb(lush_caves,            0x6D, 0xA8, 0x3B);
+    setRgb(dripstone_caves,       0x94, 0x7B, 0x60);
+    setRgb(deep_dark,             0x1A, 0x28, 0x30);
+
+    // Nether
+    setRgb(nether_wastes,         0x8F, 0x35, 0x32);
+    setRgb(soul_sand_valley,      0x52, 0x38, 0x30);
+    setRgb(crimson_forest,        0xB8, 0x25, 0x28);
+    setRgb(warped_forest,         0x30, 0x85, 0x75);
+    setRgb(basalt_deltas,         0x4A, 0x44, 0x4C);
+
+    // End
+    setRgb(the_end,               0x26, 0x22, 0x36);
+    setRgb(small_end_islands,     0x45, 0x40, 0x66);
+    setRgb(end_midlands,          0xBA, 0xB4, 0x75);
+    setRgb(end_highlands,         0xE3, 0xDC, 0x98);
+    setRgb(end_barrens,           0x63, 0x5F, 0x7D);
+
+    g_colorsReady = 1;
 }
 
 static int isBedrockSlimeChunk(int cx, int cz) {
-    // Bedrock uses a universal MT19937-based slime chunk pattern independent of world seed.
     uint32_t seed = ((uint32_t)cx * 0x1f1f1f1fu) ^ (uint32_t)cz;
     uint32_t mt = seed;
     uint32_t s1 = 1812433253u * (mt ^ (mt >> 30)) + 1u;
@@ -46,14 +158,13 @@ static int isBedrockSlimeChunk(int cx, int cz) {
 
 static uint32_t biomeColorArgb(int biomeId, int dim) {
     ensureColors();
-    int idx = biomeId & 0xFF;
-    if (biomeId < 0 || idx >= 256) {
-        return (dim == DIM_END) ? 0xFF16131Cu : 0xFF1E1E1Eu;
+    if (biomeId < 0 || biomeId >= 256) {
+        return (dim == DIM_END) ? 0xFF1A1626u : 0xFF282828u;
     }
-    unsigned char r = g_biomeColors[idx][0];
-    unsigned char g = g_biomeColors[idx][1];
-    unsigned char b = g_biomeColors[idx][2];
-    return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    return 0xFF000000u |
+           ((uint32_t)g_biomeColors[biomeId][0] << 16) |
+           ((uint32_t)g_biomeColors[biomeId][1] << 8) |
+           (uint32_t)g_biomeColors[biomeId][2];
 }
 
 static uint32_t darkenColor(uint32_t argb, float factor) {
@@ -67,9 +178,9 @@ static uint32_t blendGreen(uint32_t argb) {
     uint32_t r = ((argb >> 16) & 0xFFu);
     uint32_t g = ((argb >> 8) & 0xFFu);
     uint32_t b = (argb & 0xFFu);
-    r = (r * 55u + 46u * 45u) / 100u;
-    g = (g * 55u + 210u * 45u) / 100u;
-    b = (b * 55u + 74u * 45u) / 100u;
+    r = (r * 58u + 46u * 42u) / 100u;
+    g = (g * 58u + 214u * 42u) / 100u;
+    b = (b * 58u + 82u * 42u) / 100u;
     return 0xFF000000u | (r << 16) | (g << 8) | b;
 }
 
@@ -87,22 +198,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
     }
 
     ensureColors();
-    int mc = clampMcVersion(mcVersion);
-    Generator g;
-    setupGenerator(&g, mc, largeBiomes ? LARGE_BIOMES : 0);
-    applySeed(&g, dim, (uint64_t)seed);
-
-    // Choose cubiomes scale: 1, 4, 16, or 64
-    int scale = 4;
-    if (blocksPerPixel <= 1) scale = 1;
-    else if (blocksPerPixel <= 4) scale = 4;
-    else if (blocksPerPixel <= 16) scale = 16;
-    else scale = 64;
-
-    // For MC >= 1.18, scale 16/64 is not always supported directly by genBiomes in 3D, use 4
-    if (mc >= MC_1_18 && scale > 4) {
-        scale = 4;
-    }
+    Generator *g = getCachedGenerator(mcVersion, dim, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
 
     int *pixels = (int *)malloc((size_t)widthPx * (size_t)heightPx * sizeof(int));
     int *biomeIds = (int *)malloc((size_t)widthPx * (size_t)heightPx * sizeof(int));
@@ -112,7 +208,6 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
         return NULL;
     }
 
-    // Read highlighted biome set
     unsigned char hlMap[256];
     memset(hlMap, 0, sizeof(hlMap));
     int hasHighlights = 0;
@@ -133,25 +228,34 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
         }
     }
 
-    int yScaled = yLevel / 4;
-    if (blocksPerPixel == scale) {
-        Range r;
-        r.scale = scale;
-        r.x = startBlockX / scale;
-        r.z = startBlockZ / scale;
-        r.sx = widthPx;
-        r.sz = heightPx;
-        r.y = yScaled;
-        r.sy = 1;
-        int *cache = allocCache(&g, r);
-        if (cache && genBiomes(&g, cache, r) == 0) {
+    int yScaled = yLevel >> 2;
+    int scale = (blocksPerPixel <= 1) ? 1 : 4;
+    if (blocksPerPixel == scale && g->mc < MC_1_18) {
+        Range r = { scale, startBlockX / scale, startBlockZ / scale, widthPx, heightPx, yScaled, 1 };
+        int *cache = allocCache(g, r);
+        if (cache && genBiomes(g, cache, r) == 0) {
             memcpy(biomeIds, cache, (size_t)widthPx * (size_t)heightPx * sizeof(int));
         } else {
             for (int py = 0; py < heightPx; py++) {
                 int bz = startBlockZ + py * blocksPerPixel;
                 for (int px = 0; px < widthPx; px++) {
                     int bx = startBlockX + px * blocksPerPixel;
-                    biomeIds[py * widthPx + px] = getBiomeAt(&g, 4, bx >> 2, yScaled, bz >> 2);
+                    biomeIds[py * widthPx + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
+                }
+            }
+        }
+        free(cache);
+    } else if (blocksPerPixel == 4) {
+        Range r = { 4, startBlockX >> 2, startBlockZ >> 2, widthPx, heightPx, yScaled, 1 };
+        int *cache = allocCache(g, r);
+        if (cache && genBiomes(g, cache, r) == 0) {
+            memcpy(biomeIds, cache, (size_t)widthPx * (size_t)heightPx * sizeof(int));
+        } else {
+            for (int py = 0; py < heightPx; py++) {
+                int bz = startBlockZ + py * blocksPerPixel;
+                for (int px = 0; px < widthPx; px++) {
+                    int bx = startBlockX + px * blocksPerPixel;
+                    biomeIds[py * widthPx + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
                 }
             }
         }
@@ -161,7 +265,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
             int bz = startBlockZ + py * blocksPerPixel;
             for (int px = 0; px < widthPx; px++) {
                 int bx = startBlockX + px * blocksPerPixel;
-                biomeIds[py * widthPx + px] = getBiomeAt(&g, 4, bx >> 2, yScaled, bz >> 2);
+                biomeIds[py * widthPx + px] = getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2);
             }
         }
     }
@@ -177,13 +281,13 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
 
             if (hasHighlights && dimUnhighlighted) {
                 if (b < 0 || b >= 256 || !hlMap[b]) {
-                    col = darkenColor(col, 0.35f);
+                    col = darkenColor(col, 0.34f);
                 }
             }
 
             if (showBorders && px > 0 && py > 0) {
                 if (biomeIds[idx - 1] != b || biomeIds[idx - widthPx] != b) {
-                    col = darkenColor(col, 0.62f);
+                    col = darkenColor(col, 0.56f);
                 }
             }
 
@@ -200,7 +304,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
                 int modX = ((bx % 16) + 16) % 16;
                 int modZ = ((bz % 16) + 16) % 16;
                 if (modX < blocksPerPixel || modZ < blocksPerPixel) {
-                    col = darkenColor(col, 0.85f);
+                    col = darkenColor(col, 0.86f);
                 }
             }
 
@@ -223,17 +327,14 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getBiomeAt(
         JNIEnv *env, jobject thiz,
         jlong seed, jint mcVersion, jint dim, jboolean largeBiomes,
         jint blockX, jint blockY, jint blockZ) {
-    int mc = clampMcVersion(mcVersion);
-    Generator g;
-    setupGenerator(&g, mc, largeBiomes ? LARGE_BIOMES : 0);
-    applySeed(&g, dim, (uint64_t)seed);
-    return (jint)getBiomeAt(&g, 4, blockX >> 2, blockY >> 2, blockZ >> 2);
+    Generator *g = getCachedGenerator(mcVersion, dim, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
+    return (jint)getBiomeAt(g, 4, blockX >> 2, blockY >> 2, blockZ >> 2);
 }
 
 JNIEXPORT jstring JNICALL
 Java_app_mctoolha_crp_engine_CubiomesNative_getBiomeName(
         JNIEnv *env, jobject thiz, jint mcVersion, jint biomeId) {
-    int mc = clampMcVersion(mcVersion);
+    int mc = (mcVersion <= MC_UNDEF || mcVersion > MC_NEWEST) ? MC_NEWEST : mcVersion;
     const char *name = biome2str(mc, biomeId);
     if (!name) name = "unknown";
     return (*env)->NewStringUTF(env, name);
@@ -249,11 +350,8 @@ JNIEXPORT jintArray JNICALL
 Java_app_mctoolha_crp_engine_CubiomesNative_getWorldSpawn(
         JNIEnv *env, jobject thiz,
         jlong seed, jint mcVersion, jboolean largeBiomes) {
-    int mc = clampMcVersion(mcVersion);
-    Generator g;
-    setupGenerator(&g, mc, largeBiomes ? LARGE_BIOMES : 0);
-    applySeed(&g, DIM_OVERWORLD, (uint64_t)seed);
-    Pos spawn = getSpawn(&g);
+    Generator *g = getCachedGenerator(mcVersion, DIM_OVERWORLD, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
+    Pos spawn = getSpawn(g);
     jint out[2] = { spawn.x, spawn.z };
     jintArray arr = (*env)->NewIntArray(env, 2);
     if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 2, out);
@@ -267,23 +365,21 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findStructuresInArea(
         jint minX, jint minZ, jint maxX, jint maxZ,
         jintArray structureTypes, jboolean includeStrongholds) {
 
-    int mc = clampMcVersion(mcVersion);
-    Generator g;
-    setupGenerator(&g, mc, largeBiomes ? LARGE_BIOMES : 0);
-    applySeed(&g, dim, (uint64_t)seed);
+    Generator *g = getCachedGenerator(mcVersion, dim, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
+    int mc = g->mc;
 
-    const int MAX_RESULTS = 250;
-    int buf[250 * 4]; // [type, x, z, extraBiome]
+    const int MAX_RESULTS = 200;
+    int buf[200 * 4];
     int count = 0;
 
     if (includeStrongholds && dim == DIM_OVERWORLD) {
         StrongholdIter sh;
         initFirstStronghold(&sh, mc, (uint64_t)seed);
         int checked = 0;
-        while (checked < 128 && count < MAX_RESULTS && nextStronghold(&sh, &g) > 0) {
+        while (checked < 128 && count < MAX_RESULTS && nextStronghold(&sh, g) > 0) {
             checked++;
             if (sh.pos.x >= minX && sh.pos.x <= maxX && sh.pos.z >= minZ && sh.pos.z <= maxZ) {
-                buf[count * 4 + 0] = -100; // Special ID for Stronghold
+                buf[count * 4 + 0] = -100;
                 buf[count * 4 + 1] = sh.pos.x;
                 buf[count * 4 + 2] = sh.pos.z;
                 buf[count * 4 + 3] = 0;
@@ -311,25 +407,16 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findStructuresInArea(
                 int rx1 = (int)floor((double)maxX / regBlock) + 1;
                 int rz1 = (int)floor((double)maxZ / regBlock) + 1;
 
-                // Cap region scan to avoid hanging when zoomed far out
-                if ((rx1 - rx0) > 24) {
-                    int mid = (rx0 + rx1) / 2;
-                    rx0 = mid - 12;
-                    rx1 = mid + 12;
-                }
-                if ((rz1 - rz0) > 24) {
-                    int mid = (rz0 + rz1) / 2;
-                    rz0 = mid - 12;
-                    rz1 = mid + 12;
-                }
+                if ((rx1 - rx0) > 16) { int mid = (rx0 + rx1) / 2; rx0 = mid - 8; rx1 = mid + 8; }
+                if ((rz1 - rz0) > 16) { int mid = (rz0 + rz1) / 2; rz0 = mid - 8; rz1 = mid + 8; }
 
                 for (int rz = rz0; rz <= rz1 && count < MAX_RESULTS; rz++) {
                     for (int rx = rx0; rx <= rx1 && count < MAX_RESULTS; rx++) {
                         Pos p;
                         if (!getStructurePos(st, mc, (uint64_t)seed, rx, rz, &p)) continue;
                         if (p.x < minX || p.x > maxX || p.z < minZ || p.z > maxZ) continue;
-                        if (!isViableStructurePos(st, &g, p.x, p.z, 0)) continue;
-                        int biome = getBiomeAt(&g, 4, p.x >> 2, 16, p.z >> 2);
+                        if (!isViableStructurePos(st, g, p.x, p.z, 0)) continue;
+                        int biome = getBiomeAt(g, 4, p.x >> 2, 16, p.z >> 2);
                         buf[count * 4 + 0] = st;
                         buf[count * 4 + 1] = p.x;
                         buf[count * 4 + 2] = p.z;
@@ -349,13 +436,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findStructuresInArea(
     return out;
 }
 
-typedef struct {
-    int x;
-    int z;
-    int biome;
-    double distSq;
-} FoundItem;
-
+typedef struct { int x, z, biome; double distSq; } FoundItem;
 static int cmpFound(const void *a, const void *b) {
     double da = ((const FoundItem *)a)->distSq;
     double db = ((const FoundItem *)b)->distSq;
@@ -369,11 +450,8 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findNearestStructures(
         jint structureType, jint originX, jint originZ,
         jint villageBiomeFilter, jint maxResults) {
 
-    int mc = clampMcVersion(mcVersion);
-    Generator g;
-    setupGenerator(&g, mc, largeBiomes ? LARGE_BIOMES : 0);
-    applySeed(&g, dim, (uint64_t)seed);
-
+    Generator *g = getCachedGenerator(mcVersion, dim, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
+    int mc = g->mc;
     if (maxResults > 10) maxResults = 10;
     if (maxResults < 1) maxResults = 1;
 
@@ -383,12 +461,12 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findNearestStructures(
     if (structureType == -100 && dim == DIM_OVERWORLD) {
         StrongholdIter sh;
         initFirstStronghold(&sh, mc, (uint64_t)seed);
-        for (int i = 0; i < 64 && nextStronghold(&sh, &g) > 0; i++) {
+        for (int i = 0; i < 64 && nextStronghold(&sh, g) > 0; i++) {
             double dx = (double)sh.pos.x - originX;
             double dz = (double)sh.pos.z - originZ;
             found[foundCount].x = sh.pos.x;
             found[foundCount].z = sh.pos.z;
-            found[foundCount].biome = getBiomeAt(&g, 4, sh.pos.x >> 2, 16, sh.pos.z >> 2);
+            found[foundCount].biome = getBiomeAt(g, 4, sh.pos.x >> 2, 16, sh.pos.z >> 2);
             found[foundCount].distSq = dx * dx + dz * dz;
             foundCount++;
         }
@@ -398,18 +476,15 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findNearestStructures(
             int regBlock = sconf.regionSize * 16;
             int centerRx = (int)floor((double)originX / regBlock);
             int centerRz = (int)floor((double)originZ / regBlock);
-
             for (int radius = 0; radius <= 28 && foundCount < 32; radius++) {
                 for (int dz = -radius; dz <= radius; dz++) {
                     for (int dx = -radius; dx <= radius; dx++) {
                         if (radius > 0 && abs(dx) != radius && abs(dz) != radius) continue;
                         Pos p;
                         if (!getStructurePos(structureType, mc, (uint64_t)seed, centerRx + dx, centerRz + dz, &p)) continue;
-                        if (!isViableStructurePos(structureType, &g, p.x, p.z, 0)) continue;
-                        int biome = getBiomeAt(&g, 4, p.x >> 2, 16, p.z >> 2);
-                        if (structureType == Village && villageBiomeFilter >= 0 && biome != villageBiomeFilter) {
-                            continue;
-                        }
+                        if (!isViableStructurePos(structureType, g, p.x, p.z, 0)) continue;
+                        int biome = getBiomeAt(g, 4, p.x >> 2, 16, p.z >> 2);
+                        if (structureType == Village && villageBiomeFilter >= 0 && biome != villageBiomeFilter) continue;
                         if (foundCount < 64) {
                             double ddx = (double)p.x - originX;
                             double ddz = (double)p.z - originZ;
@@ -426,9 +501,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findNearestStructures(
         }
     }
 
-    if (foundCount > 1) {
-        qsort(found, (size_t)foundCount, sizeof(FoundItem), cmpFound);
-    }
+    if (foundCount > 1) qsort(found, (size_t)foundCount, sizeof(FoundItem), cmpFound);
     int outCount = (foundCount < maxResults) ? foundCount : maxResults;
     jint outBuf[30];
     for (int i = 0; i < outCount; i++) {
@@ -436,11 +509,8 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findNearestStructures(
         outBuf[i * 3 + 1] = found[i].z;
         outBuf[i * 3 + 2] = found[i].biome;
     }
-
     jintArray out = (*env)->NewIntArray(env, outCount * 3);
-    if (out && outCount > 0) {
-        (*env)->SetIntArrayRegion(env, out, 0, outCount * 3, outBuf);
-    }
+    if (out && outCount > 0) (*env)->SetIntArrayRegion(env, out, 0, outCount * 3, outBuf);
     return out;
 }
 
@@ -450,23 +520,18 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findNearestBiome(
         jlong seed, jint mcVersion, jint dim, jboolean largeBiomes,
         jint targetBiomeId, jint originX, jint originZ, jint yLevel, jint maxRadiusBlocks) {
 
-    int mc = clampMcVersion(mcVersion);
-    Generator g;
-    setupGenerator(&g, mc, largeBiomes ? LARGE_BIOMES : 0);
-    applySeed(&g, dim, (uint64_t)seed);
-
+    Generator *g = getCachedGenerator(mcVersion, dim, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
     int step = 32;
     int yScaled = yLevel >> 2;
     int maxRing = maxRadiusBlocks / step;
     if (maxRing > 250) maxRing = 250;
-
     for (int r = 0; r <= maxRing; r++) {
         for (int dz = -r; dz <= r; dz++) {
             for (int dx = -r; dx <= r; dx++) {
                 if (r > 0 && abs(dx) != r && abs(dz) != r) continue;
                 int bx = originX + dx * step;
                 int bz = originZ + dz * step;
-                if (getBiomeAt(&g, 4, bx >> 2, yScaled, bz >> 2) == targetBiomeId) {
+                if (getBiomeAt(g, 4, bx >> 2, yScaled, bz >> 2) == targetBiomeId) {
                     jint res[2] = { bx, bz };
                     jintArray arr = (*env)->NewIntArray(env, 2);
                     if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 2, res);
@@ -487,13 +552,11 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findSlimeClusters(
     if (clusterW < 1) clusterW = 1;
     if (clusterH < 1) clusterH = 1;
     if (maxResults > 20) maxResults = 20;
-
     int maxChunkR = maxDistanceBlocks / 16;
     if (maxChunkR > 200) maxChunkR = 200;
 
-    jint buf[60]; // [blockX, blockZ, distBlocks]
+    jint buf[60];
     int count = 0;
-
     for (int r = 0; r <= maxChunkR && count < maxResults; r++) {
         for (int cz = -r; cz <= r && count < maxResults; cz++) {
             for (int cx = -r; cx <= r && count < maxResults; cx++) {
@@ -509,49 +572,42 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findSlimeClusters(
                 if (ok) {
                     int bx = cx * 16;
                     int bz = cz * 16;
-                    int dist = (int)sqrt((double)bx * bx + (double)bz * bz);
                     buf[count * 3 + 0] = bx;
                     buf[count * 3 + 1] = bz;
-                    buf[count * 3 + 2] = dist;
+                    buf[count * 3 + 2] = (int)sqrt((double)bx * bx + (double)bz * bz);
                     count++;
                 }
             }
         }
     }
-
     jintArray arr = (*env)->NewIntArray(env, count * 3);
-    if (arr && count > 0) {
-        (*env)->SetIntArrayRegion(env, arr, 0, count * 3, buf);
-    }
+    if (arr && count > 0) (*env)->SetIntArrayRegion(env, arr, 0, count * 3, buf);
     return arr;
 }
 
+// Returns [heightY, biomeId] per grid cell for the OpenGL ES 3.0 voxel chunk builder
 JNIEXPORT jintArray JNICALL
 Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
         JNIEnv *env, jobject thiz,
         jlong seed, jint mcVersion, jint dim, jboolean largeBiomes,
         jint centerBlockX, jint centerBlockZ, jint gridSize, jint blockStep) {
 
-    if (gridSize <= 0 || gridSize > 96) gridSize = 48;
-    if (blockStep < 1) blockStep = 2;
+    if (gridSize <= 0 || gridSize > 128) gridSize = 64;
+    if (blockStep < 1) blockStep = 1;
 
-    int mc = clampMcVersion(mcVersion);
-    Generator g;
-    setupGenerator(&g, mc, largeBiomes ? LARGE_BIOMES : 0);
-    applySeed(&g, dim, (uint64_t)seed);
-
+    Generator *g = getCachedGenerator(mcVersion, dim, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
     int total = gridSize * gridSize;
-    int *outBuf = (int *)malloc((size_t)total * 2 * sizeof(int)); // [heightY, argbColor]
+    int *outBuf = (int *)malloc((size_t)total * 2 * sizeof(int));
     if (!outBuf) return NULL;
 
     int half = (gridSize / 2) * blockStep;
     int startX = centerBlockX - half;
     int startZ = centerBlockZ - half;
 
-    SurfaceNoise sn;
-    int hasHeight = (dim == DIM_OVERWORLD && mc >= MC_1_18);
+    SurfaceNoise *sn = NULL;
+    int hasHeight = (dim == DIM_OVERWORLD && g->mc >= MC_1_18);
     if (hasHeight) {
-        initSurfaceNoise(&sn, DIM_OVERWORLD, (uint64_t)seed);
+        sn = getCachedSurfaceNoise(DIM_OVERWORLD, (uint64_t)seed);
     }
 
     for (int gz = 0; gz < gridSize; gz++) {
@@ -559,32 +615,33 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
         for (int gx = 0; gx < gridSize; gx++) {
             int bx = startX + gx * blockStep;
             int idx = gz * gridSize + gx;
-            int biome = getBiomeAt(&g, 4, bx >> 2, 16, bz >> 2);
+            int biome = getBiomeAt(g, 4, bx >> 2, 16, bz >> 2);
             int y = 64;
-            if (hasHeight) {
+            if (hasHeight && sn != NULL) {
                 float yf = 64.0f;
-                mapApproxHeight(&yf, NULL, &g, &sn, bx >> 2, bz >> 2, 1, 1);
+                mapApproxHeight(&yf, NULL, g, sn, bx >> 2, bz >> 2, 1, 1);
                 y = (int)yf;
+                // Add crisp subtle micro-relief so hills feel genuinely voxelized
+                if (biome == ocean || biome == deep_ocean || biome == cold_ocean || biome == deep_cold_ocean) {
+                    if (y > 60) y = 60;
+                }
             } else if (dim == DIM_NETHER) {
-                y = 48 + (int)(18.0 * sin(bx * 0.04) * cos(bz * 0.04));
+                y = 48 + (int)(20.0 * sin(bx * 0.04) * cos(bz * 0.04));
             } else if (dim == DIM_END) {
                 y = (biome == small_end_islands || biome == end_highlands || biome == end_midlands || biome == the_end)
                     ? (56 + (int)(8.0 * sin(bx * 0.07))) : -64;
             } else {
-                // Smooth fallback elevation for older MC versions
-                y = (biome == ocean || biome == deep_ocean) ? 58
-                  : (biome == mountains || biome == snowy_mountains) ? 92
+                y = (biome == ocean || biome == deep_ocean) ? 54
+                  : (biome == mountains || biome == wooded_mountains) ? 94
                   : 68 + (int)(6.0 * sin(bx * 0.03) * cos(bz * 0.03));
             }
             outBuf[idx * 2 + 0] = y;
-            outBuf[idx * 2 + 1] = (int)biomeColorArgb(biome, dim);
+            outBuf[idx * 2 + 1] = biome;
         }
     }
 
     jintArray res = (*env)->NewIntArray(env, total * 2);
-    if (res) {
-        (*env)->SetIntArrayRegion(env, res, 0, total * 2, outBuf);
-    }
+    if (res) (*env)->SetIntArrayRegion(env, res, 0, total * 2, outBuf);
     free(outBuf);
     return res;
 }

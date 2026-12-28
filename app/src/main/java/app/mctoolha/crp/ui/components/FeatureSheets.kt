@@ -26,7 +26,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -100,7 +103,7 @@ fun FeatureBottomSheetHost(
                 ActiveSheet.LOOT -> LootSheet(ui, vm)
                 ActiveSheet.BIOMES -> BiomesSheet(ui, vm)
                 ActiveSheet.PINS -> PinsSheet(pins, vm)
-                ActiveSheet.DISPLAY -> DisplayAndThemeSheet(prefs, vm)
+                ActiveSheet.DISPLAY -> DisplayAndThemeSheet(ui, prefs, vm)
                 ActiveSheet.GOTO -> GoToSheet(ui, vm)
                 ActiveSheet.SLIME -> SlimeBaseSheet(ui, prefs, vm)
                 ActiveSheet.NONE -> Unit
@@ -150,6 +153,11 @@ private fun SeedSettingsSheet(ui: MapUiState, vm: MapViewModel) {
             value = seedText,
             onValueChange = { seedText = it },
             label = { Text("World Seed (angka atau teks)") },
+            trailingIcon = {
+                IconButton(onClick = { seedText = vm.randomizeSeed() }) {
+                    Icon(Icons.Rounded.Shuffle, contentDescription = "Acak Seed")
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
@@ -762,12 +770,18 @@ private fun PinsSheet(pins: List<PinEntity>, vm: MapViewModel) {
 }
 
 @Composable
-private fun DisplayAndThemeSheet(prefs: UserPreferences, vm: MapViewModel) {
+private fun DisplayAndThemeSheet(ui: MapUiState, prefs: UserPreferences, vm: MapViewModel) {
+    val packLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vm.importResourcePack(uri)
+    }
+
     SheetHeader("Display & Tema Material You", "Pilihan tema otomatis tersimpan di HP")
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.heightIn(max = 440.dp)
+        modifier = Modifier.heightIn(max = 460.dp)
     ) {
         // 4 Theme Modes Card (20dp)
         item {
@@ -810,6 +824,59 @@ private fun DisplayAndThemeSheet(prefs: UserPreferences, vm: MapViewModel) {
             )
         }
 
+        // BYO Resource Pack (.zip) Card for personal offline 3D textures
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Tekstur 3D (Resource Pack .zip)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (ui.customPackLoaded) "Resource Pack kustom aktif secara offline."
+                        else "Pakai tekstur bawaan. Impor file .zip (format assets/minecraft/textures/block) untuk tekstur pribadi.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { packLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).height(46.dp)
+                        ) {
+                            Text("Impor .zip")
+                        }
+                        if (ui.customPackLoaded) {
+                            FilledTonalButton(
+                                onClick = { vm.resetResourcePack() },
+                                shape = CircleShape,
+                                modifier = Modifier.height(46.dp)
+                            ) {
+                                Text("Reset")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            ToggleCard(
+                title = "3D Terrain Saat Zoom In",
+                subtitle = "Otomatis masuk 3D saat zoom < 450 blok",
+                checked = prefs.show3dWhenZoomed,
+                onCheckedChange = { vm.updateDisplay(show3dWhenZoomed = it) }
+            )
+        }
+        item {
+            ToggleCard(
+                title = "Biome Labels",
+                subtitle = "Tampilkan nama bioma di atas peta 2D",
+                checked = prefs.showBiomeLabels,
+                onCheckedChange = { vm.updateDisplay(showBiomeLabels = it) }
+            )
+        }
         item {
             ToggleCard(
                 title = "Biome Borders",

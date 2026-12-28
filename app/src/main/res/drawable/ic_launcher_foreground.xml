@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.72"
+        android:scaleY="0.72">
+
+        <!-- Subtle drop shadow behind compass bezel -->
+        <path
+            android:fillColor="#480F1B24"
+            android:pathData="M256,96a168,168 0 1,0 0,336a168,168 0 1,0 0,-336z" />
+
+        <!-- Outer Bezel Ring -->
+        <path android:pathData="M256,88a168,168 0 1,0 0,336a168,168 0 1,0 0,-336z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="256"
+                    android:endY="424"
+                    android:startX="256"
+                    android:startY="88"
+                    android:type="linear">
+                    <item android:color="#FFFFFFFF" android:offset="0.0" />
+                    <item android:color="#FFDCE4EC" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Inner Dial -->
+        <path android:pathData="M256,112a144,144 0 1,0 0,288a144,144 0 1,0 0,-288z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="400"
+                    android:endY="400"
+                    android:startX="112"
+                    android:startY="112"
+                    android:type="linear">
+                    <item android:color="#FF4A736A" android:offset="0.0" />
+                    <item android:color="#FF37575A" android:offset="0.55" />
+                    <item android:color="#FF273D47" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Radar Concentric Rings -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M256,144a112,112 0 1,0 0,224a112,112 0 1,0 0,-224z"
+            android:strokeColor="#38FFFFFF"
+            android:strokeWidth="2.5" />
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M256,176a80,80 0 1,0 0,160a80,80 0 1,0 0,-160z"
+            android:strokeColor="#38FFFFFF"
+            android:strokeWidth="2.5" />
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M256,208a48,48 0 1,0 0,96a48,48 0 1,0 0,-96z"
+            android:strokeColor="#38FFFFFF"
+            android:strokeWidth="2.5" />
+
+        <!-- Cardinal Tick Marks -->
+        <path
+            android:pathData="M256,112L256,128M256,384L256,400M112,256L128,256M384,256L400,256"
+            android:strokeColor="#E9EFF4"
+            android:strokeLineCap="round"
+            android:strokeWidth="5" />
+
+        <!-- 4-Point Compass Rose Backdrop -->
+        <path
+            android:fillColor="#B8223442"
+            android:pathData="M256,128L272,256L240,256Z M256,384L272,256L240,256Z M128,256L256,240L256,272Z M384,256L256,240L256,272Z" />
+
+        <!-- Diagonal Compass Needle -->
+        <path android:fillColor="#EB3428" android:pathData="M354,158L274,274L238,238Z" />
+        <path android:fillColor="#C92219" android:pathData="M354,158L256,256L274,274Z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M158,354L238,238L274,274Z" />
+        <path android:fillColor="#DCE4EC" android:pathData="M158,354L256,256L274,274Z" />
+    </group>
+</vector>

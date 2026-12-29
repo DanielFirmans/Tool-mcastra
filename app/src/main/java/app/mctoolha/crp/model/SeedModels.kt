@@ -161,7 +161,7 @@ object McCatalog {
         // Overworld
         StructureCatalogItem(5, "village", "Village", "Plains, Desert, Savanna, Taiga, Snowy", McDimension.OVERWORLD, true),
         StructureCatalogItem(-100, "stronghold", "Stronghold", "End Portal & Libraries", McDimension.OVERWORLD, true),
-        StructureCatalogItem(13, "ancient", "Ancient City", "Deep Dark • Y -28", McDimension.OVERWORLD, true),
+        StructureCatalogItem(13, "ancient", "Ancient City", "Deep Dark • Y -51", McDimension.OVERWORLD, true),
         StructureCatalogItem(24, "trial", "Trial Chambers", "Vaults & Breeze rooms", McDimension.OVERWORLD, true),
         StructureCatalogItem(9, "mansion", "Woodland Mansion", "Dark Forest", McDimension.OVERWORLD, false),
         StructureCatalogItem(8, "monument", "Ocean Monument", "Sponge & Gold rooms", McDimension.OVERWORLD, false),
@@ -228,6 +228,7 @@ object McCatalog {
         BiomeCatalogItem(174, "Dripstone Caves", McDimension.OVERWORLD, 0xFF8C735B),
         BiomeCatalogItem(175, "Lush Caves", McDimension.OVERWORLD, 0xFF6FB33E),
         BiomeCatalogItem(183, "Deep Dark", McDimension.OVERWORLD, 0xFF101C22),
+        BiomeCatalogItem(186, "Pale Garden", McDimension.OVERWORLD, 0xFF696D6B),
         // Nether
         BiomeCatalogItem(8, "Nether Wastes", McDimension.NETHER, 0xFFBF3B3B),
         BiomeCatalogItem(170, "Soul Sand Valley", McDimension.NETHER, 0xFF5E3830),

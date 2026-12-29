@@ -198,6 +198,21 @@ private fun SeedSettingsSheet(ui: MapUiState, vm: MapViewModel) {
             )
         }
 
+        if (isBedrock) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Catatan Bedrock: Slime Chunk memakai algoritma Bedrock asli. Struktur masih mengikuti generator Java (cubiomes).",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
         // Material You Version Picker Trigger
         val curVer = McCatalog.resolveVersion(isBedrock, versionLabel)
         Surface(
@@ -484,7 +499,7 @@ private fun FindSheet(ui: MapUiState, vm: MapViewModel) {
                 onValueChange = { fromX = it },
                 label = { Text("Search from X") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f)
             )
@@ -493,7 +508,7 @@ private fun FindSheet(ui: MapUiState, vm: MapViewModel) {
                 onValueChange = { fromZ = it },
                 label = { Text("Search from Z") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f)
             )
@@ -1052,7 +1067,7 @@ private fun GoToSheet(ui: MapUiState, vm: MapViewModel) {
                 onValueChange = { xText = it },
                 label = { Text("Koordinat X") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f)
             )
@@ -1061,7 +1076,7 @@ private fun GoToSheet(ui: MapUiState, vm: MapViewModel) {
                 onValueChange = { zText = it },
                 label = { Text("Koordinat Z") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f)
             )

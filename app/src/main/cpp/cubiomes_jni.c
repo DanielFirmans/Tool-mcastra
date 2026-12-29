@@ -362,6 +362,13 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getWorldSpawn(
     return arr;
 }
 
+static int structureBiomeYScaled(int st, int dim) {
+    if (dim != DIM_OVERWORLD) return 8; // Nether/End mid-level
+    if (st == Ancient_City) return -51 >> 2;
+    if (st == Trial_Chambers) return -20 >> 2;
+    return 16; // Y=64 surface structures
+}
+
 JNIEXPORT jintArray JNICALL
 Java_app_mctoolha_crp_engine_CubiomesNative_findStructuresInArea(
         JNIEnv *env, jobject thiz,
@@ -420,7 +427,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findStructuresInArea(
                         if (!getStructurePos(st, mc, (uint64_t)seed, rx, rz, &p)) continue;
                         if (p.x < minX || p.x > maxX || p.z < minZ || p.z > maxZ) continue;
                         if (!isViableStructurePos(st, g, p.x, p.z, 0)) continue;
-                        int biome = getBiomeAt(g, 4, p.x >> 2, 16, p.z >> 2);
+                        int biome = getBiomeAt(g, 4, p.x >> 2, structureBiomeYScaled(st, dim), p.z >> 2);
                         buf[count * 4 + 0] = st;
                         buf[count * 4 + 1] = p.x;
                         buf[count * 4 + 2] = p.z;
@@ -470,7 +477,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findNearestStructures(
             double dz = (double)sh.pos.z - originZ;
             found[foundCount].x = sh.pos.x;
             found[foundCount].z = sh.pos.z;
-            found[foundCount].biome = getBiomeAt(g, 4, sh.pos.x >> 2, 16, sh.pos.z >> 2);
+            found[foundCount].biome = getBiomeAt(g, 4, sh.pos.x >> 2, structureBiomeYScaled(-100, dim), sh.pos.z >> 2);
             found[foundCount].distSq = dx * dx + dz * dz;
             foundCount++;
         }
@@ -487,7 +494,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_findNearestStructures(
                         Pos p;
                         if (!getStructurePos(structureType, mc, (uint64_t)seed, centerRx + dx, centerRz + dz, &p)) continue;
                         if (!isViableStructurePos(structureType, g, p.x, p.z, 0)) continue;
-                        int biome = getBiomeAt(g, 4, p.x >> 2, 16, p.z >> 2);
+                        int biome = getBiomeAt(g, 4, p.x >> 2, structureBiomeYScaled(structureType, dim), p.z >> 2);
                         if (structureType == Village && villageBiomeFilter >= 0 && biome != villageBiomeFilter) continue;
                         if (foundCount < 64) {
                             double ddx = (double)p.x - originX;
@@ -637,7 +644,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
             int idx = gz * gridSize + gx;
             int biome = getBiomeAt(g, 4, bx >> 2, 16, bz >> 2);
             int y = 64;
-            if (hasHeight && coarseY != NULL) {
+            if (hasHeight && coarseY != NULL && sn != NULL) {
                 float fx = (float)(bx - (baseCx << 2)) * 0.25f;
                 int cx0 = (int)floorf(fx);
                 float tx = fx - cx0;

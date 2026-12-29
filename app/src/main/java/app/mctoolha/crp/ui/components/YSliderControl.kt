@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -168,6 +169,12 @@ fun YSliderControl(
                         .background(MaterialTheme.colorScheme.surfaceContainer)
                         .border(1.5.dp, YMarkerYellow, RoundedCornerShape(18.dp))
                         .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val frac = (1f - (offset.y / size.height)).coerceIn(0f, 1f)
+                                onYChange((MIN_Y + frac * (MAX_Y - MIN_Y)).roundToInt())
+                            }
+                        }
+                        .pointerInput(Unit) {
                             detectVerticalDragGestures { change, _ ->
                                 change.consume()
                                 val frac = (1f - (change.position.y / size.height)).coerceIn(0f, 1f)
@@ -175,7 +182,6 @@ fun YSliderControl(
                                 onYChange(newY)
                             }
                         }
-                        .clickable { onJumpSurface() }
                 ) {
                     val yFrac = ((yLevel - MIN_Y).toFloat() / (MAX_Y - MIN_Y)).coerceIn(0f, 1f)
                     val surfFrac = ((surfaceY - MIN_Y).toFloat() / (MAX_Y - MIN_Y)).coerceIn(0f, 1f)
@@ -256,7 +262,7 @@ fun YSliderControl(
                     onValueChange = { draft = it },
                     label = { Text("Tinggi Y ($MIN_Y sampai $MAX_Y)") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                     shape = RoundedCornerShape(16.dp)
                 )
             },

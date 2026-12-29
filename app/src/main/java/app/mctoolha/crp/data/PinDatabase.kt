@@ -21,13 +21,20 @@ data class PinEntity(
 )
 
 class PinDao(private val dbHelper: AppDatabase) {
+    private val lock = Any()
+    private var loaded = false
     private val allPinsFlow = MutableStateFlow<List<PinEntity>>(emptyList())
 
-    init {
-        refresh()
+    fun ensureLoaded() {
+        synchronized(lock) {
+            if (!loaded) {
+                refreshLocked()
+                loaded = true
+            }
+        }
     }
 
-    private fun refresh() {
+    private fun refreshLocked() {
         val list = mutableListOf<PinEntity>()
         val db = dbHelper.readableDatabase
         db.query(
@@ -63,7 +70,7 @@ class PinDao(private val dbHelper: AppDatabase) {
 
     fun observeAllPins(): Flow<List<PinEntity>> = allPinsFlow
 
-    fun insertPin(pin: PinEntity): Long {
+    fun insertPin(pin: PinEntity): Long = synchronized(lock) {
         val cv = ContentValues().apply {
             put("seed", pin.seed)
             put("dim", pin.dim)
@@ -75,28 +82,34 @@ class PinDao(private val dbHelper: AppDatabase) {
             put("created_at", pin.createdAt)
         }
         val id = dbHelper.writableDatabase.insert("pins", null, cv)
-        refresh()
-        return id
+        refreshLocked()
+        loaded = true
+        id
     }
 
-    fun deletePin(pin: PinEntity) {
-        dbHelper.writableDatabase.delete("pins", "id = ?", arrayOf(pin.id.toString()))
-        refresh()
+    fun deletePin(pin: PinEntity) = deletePinById(pin.id)
+
+    fun deletePinById(id: Long) = synchronized(lock) {
+        dbHelper.writableDatabase.delete("pins", "id = ?", arrayOf(id.toString()))
+        refreshLocked()
+        loaded = true
     }
 
-    fun deletePinAt(seed: Long, dim: Int, x: Int, z: Int) {
+    fun deletePinAt(seed: Long, dim: Int, x: Int, z: Int) = synchronized(lock) {
         dbHelper.writableDatabase.delete(
             "pins",
             "seed = ? AND dim = ? AND x = ? AND z = ?",
             arrayOf(seed.toString(), dim.toString(), x.toString(), z.toString())
         )
-        refresh()
+        refreshLocked()
+        loaded = true
     }
 
-    fun renamePin(id: Long, newName: String) {
+    fun renamePin(id: Long, newName: String) = synchronized(lock) {
         val cv = ContentValues().apply { put("name", newName) }
         dbHelper.writableDatabase.update("pins", cv, "id = ?", arrayOf(id.toString()))
-        refresh()
+        refreshLocked()
+        loaded = true
     }
 }
 

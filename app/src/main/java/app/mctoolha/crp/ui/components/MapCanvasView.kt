@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -96,6 +97,20 @@ fun Interactive2DMapCanvas(
         }
     }
 
+    val hideSmallStructures = ui.blocksPerPixel > 6.5f
+    val hideUndergroundSurface = ui.dimension == McDimension.OVERWORLD && ui.yLevel >= 56
+    fun isMarkerVisible(m: app.mctoolha.crp.model.MapStructureMarker): Boolean {
+        val isUnderground = (m.key == "trial" || m.key == "geode" || m.key == "mineshaft")
+        val isDense = isUnderground || m.key == "ruin"
+        if (hideSmallStructures && isDense) return false
+        if (hideUndergroundSurface && isUnderground) {
+            val sel = ui.selectedPoint
+            val focused = sel != null && sel.x == m.x && sel.z == m.z
+            if (!focused) return false
+        }
+        return true
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -111,7 +126,7 @@ fun Interactive2DMapCanvas(
                     if (zoom != 1f) onZoom(zoom)
                 }
             }
-            .pointerInput(ui.centerX, ui.centerZ, ui.blocksPerPixel, ui.structureMarkers, pins) {
+            .pointerInput(ui.centerX, ui.centerZ, ui.blocksPerPixel, ui.structureMarkers, pins, ui.yLevel, ui.dimension, ui.selectedPoint) {
                 detectTapGestures { offset ->
                     val bx = (ui.centerX + (offset.x - canvasW / 2f) * ui.blocksPerPixel).roundToInt()
                     val bz = (ui.centerZ + (offset.y - canvasH / 2f) * ui.blocksPerPixel).roundToInt()
@@ -127,6 +142,7 @@ fun Interactive2DMapCanvas(
                     }
 
                     val hitStruct = ui.structureMarkers.firstOrNull { m ->
+                        if (!isMarkerVisible(m)) return@firstOrNull false
                         val sx = canvasW / 2f + (m.x - ui.centerX) / ui.blocksPerPixel
                         val sy = canvasH / 2f + (m.z - ui.centerZ) / ui.blocksPerPixel
                         hypot(sx - offset.x, sy - offset.y) < 40f
@@ -175,9 +191,28 @@ fun Interactive2DMapCanvas(
                 }
             }
 
-            // Crisp Biome Labels with dark outline + bounding-box collision check (zero overlap)
+            // Collision boxes reserved for markers & pins so biome labels never overlap icons
+            val useDots = ui.blocksPerPixel > 12f
             val nc = drawContext.canvas.nativeCanvas
             val placedRects = mutableListOf<android.graphics.RectF>()
+            val visibleMarkers = ui.structureMarkers.filter { isMarkerVisible(it) }
+            val markerRadius = if (useDots) 12f else 32f
+            for (m in visibleMarkers) {
+                val sx = size.width / 2f + (m.x - ui.centerX) / ui.blocksPerPixel
+                val sy = size.height / 2f + (m.z - ui.centerZ) / ui.blocksPerPixel
+                if (sx in -48f..(size.width + 48f) && sy in -48f..(size.height + 48f)) {
+                    placedRects.add(android.graphics.RectF(sx - markerRadius, sy - markerRadius, sx + markerRadius, sy + markerRadius))
+                }
+            }
+            for (pin in pins) {
+                val sx = size.width / 2f + (pin.x - ui.centerX) / ui.blocksPerPixel
+                val sy = size.height / 2f + (pin.z - ui.centerZ) / ui.blocksPerPixel
+                if (sx in -48f..(size.width + 48f) && sy in -48f..(size.height + 48f)) {
+                    placedRects.add(android.graphics.RectF(sx - 20f, sy - 20f, sx + 20f, sy + 20f))
+                }
+            }
+
+            // Crisp Biome Labels with dark outline + bounding-box collision check (zero overlap)
             val padX = 18f
             val padY = 10f
             for (lbl in ui.biomeLabels) {
@@ -199,13 +234,8 @@ fun Interactive2DMapCanvas(
                 }
             }
 
-            // Structure markers with clean zoom culling (avoid cluttered dense Trial Chambers far out)
-            val hideSmallStructures = ui.blocksPerPixel > 6.5f
-            val useDots = ui.blocksPerPixel > 12f
-            for (m in ui.structureMarkers) {
-                val isDense = (m.key == "trial" || m.key == "geode" || m.key == "mineshaft" || m.key == "ruin")
-                if (hideSmallStructures && isDense) continue
-
+            // Structure markers with zoom & surface-Y culling
+            for (m in visibleMarkers) {
                 val sx = size.width / 2f + (m.x - ui.centerX) / ui.blocksPerPixel
                 val sy = size.height / 2f + (m.z - ui.centerZ) / ui.blocksPerPixel
                 if (sx in -48f..(size.width + 48f) && sy in -48f..(size.height + 48f)) {
@@ -274,7 +304,7 @@ fun FlyOverlayControls(
     modifier: Modifier = Modifier
 ) {
     var joyOffset by remember { mutableStateOf(Offset.Zero) }
-    val maxR = 38f
+    val maxR = with(LocalDensity.current) { 32.dp.toPx() }
 
     // Continuous movement loop while joystick is displaced
     LaunchedEffect(joyOffset != Offset.Zero) {

@@ -6,13 +6,30 @@ import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.view.MotionEvent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -114,10 +131,16 @@ private class VoxelMeshBuilder(private val maxQuads: Int = 38000) {
 
 class VoxelGLRenderer(
     private val context: Context,
-    private val onBlockTapped: (Int, Int, Int, String) -> Unit
+    private val onBlockTapped: (Int, Int, Int, String) -> Unit,
+    private val onLoadingChanged: (Boolean) -> Unit
 ) : GLSurfaceView.Renderer {
 
     private val meshExecutor = Executors.newSingleThreadExecutor()
+    private val highlightLines = FloatArray(24 * 3)
+    private val highlightBuffer: FloatBuffer = ByteBuffer
+        .allocateDirect(highlightLines.size * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
 
     private var program = 0
     private var lineProgram = 0
@@ -147,6 +170,7 @@ class VoxelGLRenderer(
     @Volatile private var camPitchDeg = 34f
     @Volatile private var camDistance = 42f
     @Volatile private var cutYLevel = 320f
+    @Volatile private var surfaceApproxY = 68f
     @Volatile private var flyMode = false
     @Volatile private var flyEyeY = 92f
     @Volatile private var dimension = McDimension.OVERWORLD
@@ -155,12 +179,17 @@ class VoxelGLRenderer(
     private var surfaceW = 1
     private var surfaceH = 1
 
+    fun shutdown() {
+        meshExecutor.shutdownNow()
+    }
+
     fun updateState(
         terrain: Terrain3DData?,
         dim: McDimension,
         worldX: Float,
         worldZ: Float,
         yCut: Int,
+        surfaceY: Int,
         flyCameraY: Float,
         yawDeg: Float,
         pitchDeg: Float,
@@ -175,6 +204,7 @@ class VoxelGLRenderer(
         camWorldX = worldX
         camWorldZ = worldZ
         cutYLevel = yCut.toFloat() // Instant GPU uniform — zero mesh rebuild!
+        surfaceApproxY = surfaceY.toFloat()
         camYawDeg = yawDeg
         camPitchDeg = pitchDeg
         camDistance = distance.coerceIn(10f, 120f)
@@ -185,16 +215,30 @@ class VoxelGLRenderer(
             VoxelBlockInfo(selectedX, selectedY, selectedZ, selectedTitle)
         } else null
 
-        if (terrain != null) {
-            // Mesh key deliberately excludes yCut so dragging Y-Slider is 0ms instant via GPU uCutY!
-            val key = "${terrain.centerX}_${terrain.centerZ}_${terrain.gridSize}_${dim.cubiomesDim}"
-            if (key != lastMeshKey) {
-                lastMeshKey = key
-                meshExecutor.execute {
-                    val built = buildMeshOffThread(terrain, dim)
+        if (terrain == null) {
+            if (activeMesh != null || lastMeshKey.isNotEmpty()) {
+                activeMesh = null
+                lastMeshKey = ""
+            }
+            onLoadingChanged(true)
+            return
+        }
+
+        // Mesh key excludes yCut so dragging Y-Slider is 0ms instant via GPU uCutY,
+        // while seed/version/largeBiomes/dim/center trigger a rebuild.
+        val key = "${terrain.seed}_${terrain.mcVersion}_${terrain.largeBiomes}_${terrain.centerX}_${terrain.centerZ}_${terrain.gridSize}_${dim.cubiomesDim}"
+        if (key != lastMeshKey) {
+            lastMeshKey = key
+            if (activeMesh == null) onLoadingChanged(true)
+            meshExecutor.execute {
+                val built = buildMeshOffThread(terrain, dim)
+                if (key == lastMeshKey) {
                     activeMesh = built
+                    onLoadingChanged(false)
                 }
             }
+        } else {
+            onLoadingChanged(activeMesh == null)
         }
     }
 
@@ -202,7 +246,7 @@ class VoxelGLRenderer(
         val n = terrain.gridSize
         val half = n / 2
         val packed = terrain.packedHeightAndColor
-        val builder = VoxelMeshBuilder(maxQuads = 38000)
+        val builder = VoxelMeshBuilder(maxQuads = 48000)
 
         val heights = IntArray(n * n)
         val biomes = IntArray(n * n)
@@ -263,7 +307,7 @@ class VoxelGLRenderer(
 
                 // Cliff skirts (dirt then stone)
                 val minNeighbor = minOf(hN, hS, hW, hE)
-                val skirtDepth = (h - minNeighbor).coerceAtMost(14)
+                val skirtDepth = (h - minNeighbor).coerceAtMost(24)
                 for (d in 1 until skirtDepth) {
                     val yy = h - d
                     val cliffTile = if (d <= 2) BlockTextureAtlas.T_DIRT else BlockTextureAtlas.T_STONE
@@ -379,8 +423,7 @@ class VoxelGLRenderer(
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        GLES30.glEnable(GLES30.GL_CULL_FACE)
-        GLES30.glCullFace(GLES30.GL_BACK)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
 
@@ -422,7 +465,7 @@ class VoxelGLRenderer(
                 if (vWorldY > uCutY + 1.0) discard;
                 vec4 tex = texture(uTex, vUv);
                 if (tex.a < 0.1) discard;
-                vec3 lit = tex.rgb * vShade;
+                vec3 lit = gl_FrontFacing ? (tex.rgb * vShade) : (vec3(0.32, 0.34, 0.38) * vShade);
                 float fog = clamp((vDist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 0.78);
                 vec3 finalRgb = mix(lit, uFogColor, fog);
                 fragColor = vec4(finalRgb, tex.a);
@@ -508,8 +551,13 @@ class VoxelGLRenderer(
             val lookZ = camWorldZ - (cos(yawRad) * cos(pitchRad)).toFloat() * 12f
             Matrix.setLookAtM(viewMatrix, 0, camWorldX, flyEyeY, camWorldZ, lookX, lookY, lookZ, 0f, 1f, 0f)
         } else {
-            val targetY = cutYLevel.coerceIn(58f, 84f)
-            val eyeX = camWorldX + (sin(yawRad) * cos(pitchRad)).toFloat() * camDistance
+            val targetY = if (dimension == McDimension.OVERWORLD) {
+                minOf(surfaceApproxY, cutYLevel).coerceIn(-60f, 320f)
+            } else {
+                cutYLevel.coerceIn(-60f, 320f)
+            }
+            // Match Fly mode forward vector (+sin(yaw)*cos(pitch), -sin(pitch), -cos(yaw)*cos(pitch))
+            val eyeX = camWorldX - (sin(yawRad) * cos(pitchRad)).toFloat() * camDistance
             val eyeY = targetY + sin(pitchRad).toFloat() * camDistance
             val eyeZ = camWorldZ + (cos(yawRad) * cos(pitchRad)).toFloat() * camDistance
             Matrix.setLookAtM(viewMatrix, 0, eyeX, eyeY, eyeZ, camWorldX, targetY, camWorldZ, 0f, 1f, 0f)
@@ -555,19 +603,23 @@ class VoxelGLRenderer(
         val e = 0.04f
         val x0 = x - e; val y0 = y - e; val z0 = z - e
         val x1 = x + 1f + e; val y1 = y + 1f + e; val z1 = z + 1f + e
-        val lines = floatArrayOf(
-            x0,y0,z0, x1,y0,z0,  x1,y0,z0, x1,y0,z1,  x1,y0,z1, x0,y0,z1,  x0,y0,z1, x0,y0,z0,
-            x0,y1,z0, x1,y1,z0,  x1,y1,z0, x1,y1,z1,  x1,y1,z1, x0,y1,z1,  x0,y1,z1, x0,y1,z0,
-            x0,y0,z0, x0,y1,z0,  x1,y0,z0, x1,y1,z0,  x1,y0,z1, x1,y1,z1,  x0,y0,z1, x0,y1,z1
-        )
-        val lb = ByteBuffer.allocateDirect(lines.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        lb.put(lines).position(0)
+        val l = highlightLines
+        var i = 0
+        fun seg(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float) {
+            l[i++] = ax; l[i++] = ay; l[i++] = az
+            l[i++] = bx; l[i++] = by; l[i++] = bz
+        }
+        seg(x0,y0,z0, x1,y0,z0); seg(x1,y0,z0, x1,y0,z1); seg(x1,y0,z1, x0,y0,z1); seg(x0,y0,z1, x0,y0,z0)
+        seg(x0,y1,z0, x1,y1,z0); seg(x1,y1,z0, x1,y1,z1); seg(x1,y1,z1, x0,y1,z1); seg(x0,y1,z1, x0,y1,z0)
+        seg(x0,y0,z0, x0,y1,z0); seg(x1,y0,z0, x1,y1,z0); seg(x1,y0,z1, x1,y1,z1); seg(x0,y0,z1, x0,y1,z1)
+        highlightBuffer.clear()
+        highlightBuffer.put(l, 0, l.size).position(0)
         GLES30.glUseProgram(lineProgram)
         GLES30.glUniformMatrix4fv(uLineMvpLoc, 1, false, mvpMatrix, 0)
         GLES30.glUniform4f(uLineColorLoc, 0.45f, 0.90f, 1.0f, 1.0f)
         GLES30.glLineWidth(5f)
         GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, lb)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, highlightBuffer)
         GLES30.glDrawArrays(GLES30.GL_LINES, 0, 24)
         GLES30.glDisableVertexAttribArray(0)
     }
@@ -594,6 +646,7 @@ fun Voxel3DGLView(
     worldX: Float,
     worldZ: Float,
     yLevel: Int,
+    surfaceApproxY: Int,
     flyCameraY: Float,
     yawDeg: Float,
     pitchDeg: Float,
@@ -603,6 +656,7 @@ fun Voxel3DGLView(
     selectedY: Int?,
     selectedZ: Int?,
     selectedTitle: String?,
+    onSizeChanged: (Int, Int) -> Unit,
     onPan3D: (Float, Float) -> Unit,
     onRotate3D: (Float, Float) -> Unit,
     onPinchZoom3D: (Float) -> Unit,
@@ -611,7 +665,19 @@ fun Voxel3DGLView(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val renderer = remember { VoxelGLRenderer(context, onTapBlock) }
+    var isMeshLoading by remember { mutableStateOf(terrain == null) }
+    val curIsFly by rememberUpdatedState(isFlyMode)
+    val curOnPan by rememberUpdatedState(onPan3D)
+    val curOnRotate by rememberUpdatedState(onRotate3D)
+    val curOnPinch by rememberUpdatedState(onPinchZoom3D)
+    val curOnTap by rememberUpdatedState(onTapBlock)
+    val renderer = remember {
+        VoxelGLRenderer(
+            context = context,
+            onBlockTapped = { bx, by, bz, name -> curOnTap(bx, by, bz, name) },
+            onLoadingChanged = { loading -> isMeshLoading = loading }
+        )
+    }
 
     val glView = remember {
         object : GLSurfaceView(context) {
@@ -654,9 +720,9 @@ fun Voxel3DGLView(
                             val midY = (event.getY(0) + event.getY(1)) * 0.5f
                             if (lastSpan > 0f) {
                                 val zoomFactor = (span / lastSpan).coerceIn(0.85f, 1.18f)
-                                if (abs(zoomFactor - 1f) > 0.01f) onPinchZoom3D(zoomFactor)
+                                if (abs(zoomFactor - 1f) > 0.01f) curOnPinch(zoomFactor)
                             }
-                            onRotate3D((midX - lastMidX) * 0.35f, (midY - lastMidY) * 0.25f)
+                            curOnRotate((midX - lastMidX) * 0.35f, (midY - lastMidY) * 0.25f)
                             lastSpan = span
                             lastMidX = midX
                             lastMidY = midY
@@ -666,12 +732,12 @@ fun Voxel3DGLView(
                             val dy = event.y - lastY
                             lastX = event.x; lastY = event.y
                             if (abs(event.x - downX) > 10f || abs(event.y - downY) > 10f) moved = true
-                            if (isFlyMode) {
+                            if (curIsFly) {
                                 // Fly mode: 1-finger drag looks around
-                                onRotate3D(dx * 0.35f, dy * 0.25f)
+                                curOnRotate(dx * 0.35f, dy * 0.25f)
                             } else {
                                 // Orbit 3D mode: 1-finger drag PANS the map!
-                                onPan3D(dx, dy)
+                                curOnPan(dx, dy)
                             }
                         }
                     }
@@ -701,29 +767,54 @@ fun Voxel3DGLView(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             glView.onPause()
+            renderer.shutdown()
         }
     }
 
-    AndroidView(
-        factory = { glView },
-        update = {
-            renderer.updateState(
-                terrain = terrain,
-                dim = dimension,
-                worldX = worldX,
-                worldZ = worldZ,
-                yCut = yLevel,
-                flyCameraY = flyCameraY,
-                yawDeg = yawDeg,
-                pitchDeg = pitchDeg,
-                distance = distance,
-                isFly = isFlyMode,
-                selectedX = selectedX,
-                selectedY = selectedY,
-                selectedZ = selectedZ,
-                selectedTitle = selectedTitle
-            )
-        },
-        modifier = modifier.fillMaxSize()
-    )
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { onSizeChanged(it.width.coerceAtLeast(1), it.height.coerceAtLeast(1)) }
+    ) {
+        AndroidView(
+            factory = { glView },
+            update = {
+                renderer.updateState(
+                    terrain = terrain,
+                    dim = dimension,
+                    worldX = worldX,
+                    worldZ = worldZ,
+                    yCut = yLevel,
+                    surfaceY = surfaceApproxY,
+                    flyCameraY = flyCameraY,
+                    yawDeg = yawDeg,
+                    pitchDeg = pitchDeg,
+                    distance = distance,
+                    isFly = isFlyMode,
+                    selectedX = selectedX,
+                    selectedY = selectedY,
+                    selectedZ = selectedZ,
+                    selectedTitle = selectedTitle
+                )
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (isMeshLoading) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                shadowElevation = 6.dp,
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Memuat terrain 3D…", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
 }

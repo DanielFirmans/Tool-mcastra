@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -140,9 +141,10 @@ fun MainScreen(vm: MapViewModel) {
     fun shareCurrentLocation() {
         val sel = ui.selectedPoint
         val x = sel?.x ?: ui.centerX.roundToInt()
+        val y = sel?.y ?: ui.yLevel
         val z = sel?.z ?: ui.centerZ.roundToInt()
         val msg = "Astra Tool — Seed: ${ui.seedRaw} (${if (ui.isBedrock) "Bedrock" else "Java"} ${ui.versionLabel})\n" +
-            "Dimensi: ${ui.dimension.label}\nKoordinat: /tp $x ${ui.yLevel} $z"
+            "Dimensi: ${ui.dimension.label}\nKoordinat: /tp $x $y $z"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, msg)
@@ -214,6 +216,7 @@ fun MainScreen(vm: MapViewModel) {
                     worldX = ui.centerX,
                     worldZ = ui.centerZ,
                     yLevel = ui.yLevel,
+                    surfaceApproxY = ui.surfaceApproxY,
                     flyCameraY = ui.flyCameraY,
                     yawDeg = ui.cameraYawDeg,
                     pitchDeg = ui.cameraPitchDeg,
@@ -223,6 +226,7 @@ fun MainScreen(vm: MapViewModel) {
                     selectedY = ui.selectedPoint?.y,
                     selectedZ = ui.selectedPoint?.z,
                     selectedTitle = ui.selectedPoint?.title,
+                    onSizeChanged = { w, h -> vm.updateViewportSize(w, h) },
                     onPan3D = { dx, dy -> vm.pan3D(dx, dy) },
                     onRotate3D = { dyaw, dpitch -> vm.rotateCamera3D(dyaw, dpitch) },
                     onPinchZoom3D = { factor -> vm.zoomBy(factor) },
@@ -469,9 +473,9 @@ fun MainScreen(vm: MapViewModel) {
                     .fillMaxWidth()
                     .padding(start = 12.dp, end = 64.dp, bottom = 10.dp)
             ) {
-                // "3D in ... blocks" progress pill (2D mode when approaching threshold)
-                if (!ui.is3DMode && !ui.isFlyMode && prefs.show3dWhenZoomed && ui.blocksUntil3D in 1..1100) {
-                    val progress = (1f - (ui.blocksUntil3D / 1100f)).coerceIn(0.06f, 1f)
+                // "3D in ... blocks" progress pill (2D mode when approaching 200-block threshold)
+                if (!ui.is3DMode && !ui.isFlyMode && prefs.show3dWhenZoomed && ui.blocksUntil3D in 1..600) {
+                    val progress = (1f - (ui.blocksUntil3D / 600f)).coerceIn(0.06f, 1f)
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
@@ -596,14 +600,18 @@ fun MainScreen(vm: MapViewModel) {
                     }
                 }
 
-                // Real-time Coordinate & Scale Bar (always shown in bottom-left)
-                val scaleLabel = if (ui.is3DMode || ui.isFlyMode) "2 blocks"
-                else when {
-                    ui.blocksPerPixel < 1.2f -> "25 blocks"
-                    ui.blocksPerPixel < 3.0f -> "50 blocks"
-                    ui.blocksPerPixel < 6.0f -> "100 blocks"
-                    else -> "250 blocks"
+                // Real-time Coordinate & Proportional Scale Bar (always shown in bottom-left)
+                val density = LocalDensity.current.density
+                val (scaleBlocks, scaleWidthDp) = if (ui.is3DMode || ui.isFlyMode) {
+                    2 to 34f
+                } else {
+                    val targetBlocks = ui.blocksPerPixel * (60f * density)
+                    val niceSteps = listOf(10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000)
+                    val chosen = niceSteps.lastOrNull { it <= targetBlocks * 1.25f } ?: niceSteps.first()
+                    val px = chosen / ui.blocksPerPixel.coerceAtLeast(0.01f)
+                    chosen to (px / density).coerceIn(24f, 96f)
                 }
+                val scaleLabel = "$scaleBlocks blocks"
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color.Black.copy(alpha = 0.65f),
@@ -621,7 +629,7 @@ fun MainScreen(vm: MapViewModel) {
                         )
                         Box(
                             modifier = Modifier
-                                .width(34.dp)
+                                .width(scaleWidthDp.dp)
                                 .height(6.dp)
                                 .border(1.dp, Color.White.copy(alpha = 0.85f))
                         )

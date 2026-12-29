@@ -84,6 +84,10 @@ object BlockTextureAtlas {
         } ?: return 0
 
         val built = buildAtlas(context)
+        if (built.second == 0) {
+            if (dest.exists()) dest.delete()
+            return 0
+        }
         cachedAtlas = built.first
         atlasVersion++
         return built.second
@@ -107,6 +111,7 @@ object BlockTextureAtlas {
             val row = idx / GRID
             val tile = createProceduralTile(idx)
             canvas.drawBitmap(tile, col * TILE_PX.toFloat(), row * TILE_PX.toFloat(), paint)
+            tile.recycle()
         }
 
         // 2. Overlay any matching PNGs from the user's imported .zip resource pack
@@ -123,7 +128,17 @@ object BlockTextureAtlas {
                                 names.any { it.equals(name, ignoreCase = true) }
                             }
                             if (match != null) {
+                                if (entry.size > 8L * 1024L * 1024L) {
+                                    zis.closeEntry()
+                                    entry = zis.nextEntry
+                                    continue
+                                }
                                 val bytes = zis.readBytes()
+                                if (bytes.size > 8 * 1024 * 1024) {
+                                    zis.closeEntry()
+                                    entry = zis.nextEntry
+                                    continue
+                                }
                                 val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                                 if (decoded != null) {
                                     val col = match.key % GRID

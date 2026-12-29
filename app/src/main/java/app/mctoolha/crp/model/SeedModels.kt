@@ -39,6 +39,14 @@ data class MapStructureMarker(
     val biomeId: Int
 )
 
+data class LootMarker(
+    val key: String, // chest, cartchest, barrel, arch, pot, dispenser
+    val x: Int,
+    val y: Int,
+    val z: Int,
+    val count: Int
+)
+
 data class SelectedPoint(
     val title: String,
     val x: Int,

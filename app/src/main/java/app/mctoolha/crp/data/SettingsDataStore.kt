@@ -12,6 +12,27 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "mcastra_prefs")
 
+enum class ShaderQuality(val label: String) {
+    AUTO("Auto"),
+    LOW("Low"),
+    MEDIUM("Medium"),
+    HIGH("High")
+}
+
+enum class TimeOfDay(val label: String) {
+    SUNRISE("Sunrise"),
+    NOON("Noon"),
+    SUNSET("Sunset"),
+    NIGHT("Night")
+}
+
+enum class WeatherMode(val label: String) {
+    CLEAR("Clear"),
+    MISTY("Misty"),
+    RAIN("Rain"),
+    STORM("Storm")
+}
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.AMOLED,
     val dynamicColor: Boolean = true,
@@ -27,7 +48,11 @@ data class UserPreferences(
     val show3dWhenZoomed: Boolean = true,
     val showFpsCounter: Boolean = false,
     val flyRenderChunks: Int = 8,
-    val watermarkOnScreenshot: Boolean = true
+    val watermarkOnScreenshot: Boolean = true,
+    val shaderQuality: ShaderQuality = ShaderQuality.HIGH,
+    val timeOfDay: TimeOfDay = TimeOfDay.NOON,
+    val weather: WeatherMode = WeatherMode.CLEAR,
+    val showClouds: Boolean = true
 )
 
 class SettingsRepository(private val context: Context) {
@@ -47,6 +72,10 @@ class SettingsRepository(private val context: Context) {
         val SHOW_FPS = booleanPreferencesKey("show_fps")
         val FLY_CHUNKS = intPreferencesKey("fly_chunks")
         val WATERMARK = booleanPreferencesKey("watermark")
+        val SHADER_QUALITY = stringPreferencesKey("shader_quality")
+        val TIME_OF_DAY = stringPreferencesKey("time_of_day")
+        val WEATHER = stringPreferencesKey("weather")
+        val SHOW_CLOUDS = booleanPreferencesKey("show_clouds")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { p ->
@@ -66,7 +95,14 @@ class SettingsRepository(private val context: Context) {
             show3dWhenZoomed = p[Keys.SHOW_3D] ?: true,
             showFpsCounter = p[Keys.SHOW_FPS] ?: false,
             flyRenderChunks = p[Keys.FLY_CHUNKS] ?: 8,
-            watermarkOnScreenshot = p[Keys.WATERMARK] ?: true
+            watermarkOnScreenshot = p[Keys.WATERMARK] ?: true,
+            shaderQuality = p[Keys.SHADER_QUALITY]?.let { runCatching { ShaderQuality.valueOf(it) }.getOrNull() }
+                ?: ShaderQuality.HIGH,
+            timeOfDay = p[Keys.TIME_OF_DAY]?.let { runCatching { TimeOfDay.valueOf(it) }.getOrNull() }
+                ?: TimeOfDay.NOON,
+            weather = p[Keys.WEATHER]?.let { runCatching { WeatherMode.valueOf(it) }.getOrNull() }
+                ?: WeatherMode.CLEAR,
+            showClouds = p[Keys.SHOW_CLOUDS] ?: true
         )
     }
 
@@ -96,7 +132,11 @@ class SettingsRepository(private val context: Context) {
         show3dWhenZoomed: Boolean? = null,
         showFpsCounter: Boolean? = null,
         flyRenderChunks: Int? = null,
-        watermarkOnScreenshot: Boolean? = null
+        watermarkOnScreenshot: Boolean? = null,
+        shaderQuality: ShaderQuality? = null,
+        timeOfDay: TimeOfDay? = null,
+        weather: WeatherMode? = null,
+        showClouds: Boolean? = null
     ) {
         context.dataStore.edit { p ->
             showBiomeBorders?.let { p[Keys.SHOW_BORDERS] = it }
@@ -108,6 +148,10 @@ class SettingsRepository(private val context: Context) {
             showFpsCounter?.let { p[Keys.SHOW_FPS] = it }
             flyRenderChunks?.let { p[Keys.FLY_CHUNKS] = it }
             watermarkOnScreenshot?.let { p[Keys.WATERMARK] = it }
+            shaderQuality?.let { p[Keys.SHADER_QUALITY] = it.name }
+            timeOfDay?.let { p[Keys.TIME_OF_DAY] = it.name }
+            weather?.let { p[Keys.WEATHER] = it.name }
+            showClouds?.let { p[Keys.SHOW_CLOUDS] = it }
         }
     }
 }

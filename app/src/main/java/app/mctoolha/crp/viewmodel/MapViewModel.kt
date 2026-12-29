@@ -24,10 +24,14 @@ import androidx.lifecycle.viewModelScope
 import app.mctoolha.crp.data.AppDatabase
 import app.mctoolha.crp.data.PinEntity
 import app.mctoolha.crp.data.SettingsRepository
+import app.mctoolha.crp.data.ShaderQuality
+import app.mctoolha.crp.data.TimeOfDay
 import app.mctoolha.crp.data.UserPreferences
+import app.mctoolha.crp.data.WeatherMode
 import app.mctoolha.crp.engine.CubiomesNative
 import app.mctoolha.crp.gl.BlockTextureAtlas
 import app.mctoolha.crp.model.LootContainerItem
+import app.mctoolha.crp.model.LootMarker
 import app.mctoolha.crp.model.MapStructureMarker
 import app.mctoolha.crp.model.McCatalog
 import app.mctoolha.crp.model.McDimension
@@ -71,8 +75,21 @@ data class Terrain3DData(
     val centerZ: Int,
     val seed: Long,
     val mcVersion: Int,
+    val dim: Int,
     val largeBiomes: Boolean,
     val packedHeightAndColor: IntArray
+)
+
+data class CaveVolumeData(
+    val seed: Long,
+    val centerX: Int,
+    val centerZ: Int,
+    val gridXZ: Int,
+    val stepXZ: Int,
+    val yMin: Int,
+    val yMax: Int,
+    val stepY: Int,
+    val cells: ByteArray
 )
 
 data class TileKey(
@@ -131,6 +148,7 @@ data class MapUiState(
     val structureMarkers: List<MapStructureMarker> = emptyList(),
     val highlightedBiomes: Set<Int> = emptySet(),
     val lootContainers: List<LootContainerItem> = McCatalog.defaultLootContainers,
+    val lootMarkers: List<LootMarker> = emptyList(),
     val showLootOverlay: Boolean = false,
     val selectedPoint: SelectedPoint? = null,
     val findResults: List<SelectedPoint> = emptyList(),
@@ -139,6 +157,7 @@ data class MapUiState(
     val slimeClusters: List<SlimeClusterResult> = emptyList(),
     val terrain3D: Terrain3DData? = null,
     val farTerrain3D: Terrain3DData? = null,
+    val caveVolume: CaveVolumeData? = null,
     val customPackLoaded: Boolean = false,
     val toastMessage: String? = null
 ) {
@@ -184,6 +203,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private var structJob: Job? = null
     private var searchJob: Job? = null
     private var terrainJob: Job? = null
+    private var caveJob: Job? = null
+    private var lastMapPrefsSig: Int = 0
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -197,6 +218,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                     cur.isBedrock != prefs.isBedrock ||
                     cur.versionLabel != prefs.versionLabel ||
                     cur.largeBiomes != prefs.largeBiomes
+                val mapPrefsSig = (if (prefs.showBiomeBorders) 1 else 0) or
+                    (if (prefs.showBiomeLabels) 2 else 0) or
+                    (if (prefs.showChunkGrid) 4 else 0) or
+                    (if (prefs.showSlimeChunks) 8 else 0) or
+                    (if (prefs.dimUnhighlightedBiomes) 16 else 0)
                 if (changedWorld) {
                     clearTileCache()
                     _ui.update {
@@ -206,13 +232,20 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                             seedLong = parsed,
                             isBedrock = prefs.isBedrock,
                             versionLabel = prefs.versionLabel,
-                            largeBiomes = prefs.largeBiomes
+                            largeBiomes = prefs.largeBiomes,
+                            terrain3D = null,
+                            farTerrain3D = null,
+                            caveVolume = null
                         )
                     }
                     refreshWorldSpawn()
+                    requestVisibleTiles()
+                    scheduleOverlaysAndLabels()
+                } else if (mapPrefsSig != lastMapPrefsSig) {
+                    lastMapPrefsSig = mapPrefsSig
+                    requestVisibleTiles()
+                    scheduleOverlaysAndLabels()
                 }
-                requestVisibleTiles()
-                scheduleOverlaysAndLabels()
             }
         }
         refreshWorldSpawn()
@@ -250,19 +283,27 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         show3dWhenZoomed: Boolean? = null,
         showFpsCounter: Boolean? = null,
         flyRenderChunks: Int? = null,
-        watermarkOnScreenshot: Boolean? = null
+        watermarkOnScreenshot: Boolean? = null,
+        shaderQuality: ShaderQuality? = null,
+        timeOfDay: TimeOfDay? = null,
+        weather: WeatherMode? = null,
+        showClouds: Boolean? = null
     ) {
         viewModelScope.launch {
             settingsRepo.updateDisplay(
                 showBiomeBorders, showBiomeLabels, showChunkGrid,
                 showSlimeChunks, dimUnhighlightedBiomes, show3dWhenZoomed,
-                showFpsCounter, flyRenderChunks, watermarkOnScreenshot
+                showFpsCounter, flyRenderChunks, watermarkOnScreenshot,
+                shaderQuality, timeOfDay, weather, showClouds
             )
             if (showBiomeBorders != null || showChunkGrid != null || showSlimeChunks != null || dimUnhighlightedBiomes != null) {
                 clearTileCache()
+                requestVisibleTiles()
             }
-            requestVisibleTiles()
-            scheduleOverlaysAndLabels()
+            if (showBiomeLabels != null) scheduleOverlaysAndLabels(includeStructures = false)
+            if (flyRenderChunks != null && (_ui.value.is3DMode || _ui.value.isFlyMode)) {
+                refreshTerrain3D()
+            }
         }
     }
 
@@ -317,6 +358,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 slimeClusters = emptyList(),
                 terrain3D = null,
                 farTerrain3D = null,
+                caveVolume = null,
+                lootMarkers = emptyList(),
                 activeSheet = ActiveSheet.NONE
             )
         }
@@ -348,7 +391,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 selectedPoint = null,
                 findResults = emptyList(),
                 terrain3D = null,
-                farTerrain3D = null
+                farTerrain3D = null,
+                caveVolume = null,
+                lootMarkers = emptyList()
             )
         }
         requestVisibleTiles()
@@ -383,11 +428,14 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (!prev.is3DMode && !prev.isFlyMode) {
             requestVisibleTiles()
             scheduleOverlaysAndLabels(includeStructures = false)
+        } else {
+            refreshCaveVolumeIfNeeded()
         }
     }
 
     fun adjustFlyAltitude(delta: Float) {
         _ui.update { it.copy(flyCameraY = (it.flyCameraY + delta).coerceIn(-56f, 320f)) }
+        refreshCaveVolumeIfNeeded()
     }
 
     fun jumpToSurface() { setYLevel(_ui.value.surfaceApproxY) }
@@ -430,8 +478,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val prefs = preferences.value
         val cur = _ui.value
         if (cur.is3DMode || cur.isFlyMode) {
-            val nextDist = (cur.cameraDistance3D / factor).coerceIn(10f, 130f)
-            if (nextDist >= 126f && !cur.isFlyMode) {
+            val nextDist = (cur.cameraDistance3D / factor).coerceIn(10f, 140f)
+            if (nextDist >= 136f && !cur.isFlyMode) {
                 // Smooth auto-return from 3D back to 2D with proportional span outside threshold
                 _ui.update {
                     it.copy(
@@ -480,6 +528,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 centerX = s.worldSpawnX.toFloat(),
                 centerZ = s.worldSpawnZ.toFloat(),
                 blocksPerPixel = 2.5f,
+                yLevel = s.surfaceApproxY,
                 cameraYawDeg = 35f,
                 cameraPitchDeg = 34f,
                 cameraDistance3D = 40f,
@@ -496,17 +545,30 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(isFullscreen = !it.isFullscreen) }
     }
 
+    private fun getLocalTerrainHeight(s: MapUiState): Int {
+        val td = s.terrain3D ?: return s.surfaceApproxY
+        val n = td.gridSize
+        val half = n / 2
+        val gx = (s.centerX.roundToInt() - td.centerX + half).coerceIn(0, n - 1)
+        val gz = (s.centerZ.roundToInt() - td.centerZ + half).coerceIn(0, n - 1)
+        return td.packedHeightAndColor[(gz * n + gx) * 2].coerceIn(-64, 320)
+    }
+
     fun setFlyMode(enabled: Boolean) {
         _ui.update {
+            val safeFloor = maxOf(getLocalTerrainHeight(it), if (it.dimension == McDimension.OVERWORLD) 62 else 32)
             it.copy(
                 isFlyMode = enabled,
                 is3DMode = if (enabled) true else it.is3DMode,
                 cameraPitchDeg = if (enabled) 12f else 34f,
-                flyCameraY = if (enabled) (it.surfaceApproxY + 18).toFloat().coerceAtLeast(it.yLevel + 8f) else it.flyCameraY,
+                flyCameraY = if (enabled) (safeFloor + 18).toFloat().coerceAtLeast(it.yLevel + 4f) else it.flyCameraY,
                 activeSheet = if (enabled) ActiveSheet.NONE else it.activeSheet
             )
         }
-        if (enabled) refreshTerrain3D()
+        if (enabled) {
+            refreshTerrain3D()
+            refreshCaveVolumeIfNeeded()
+        }
     }
 
     fun exit3DTo2D() {
@@ -826,6 +888,14 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (_ui.value.is3DMode || _ui.value.isFlyMode) refreshTerrain3D()
     }
 
+    fun jumpToSlimeCluster(x: Int, z: Int) {
+        viewModelScope.launch {
+            settingsRepo.updateDisplay(showSlimeChunks = true)
+            clearTileCache()
+            goToCoordinates(x, z)
+        }
+    }
+
     fun searchSlimeClusters(w: Int, h: Int, maxDist: Int) {
         searchJob?.cancel()
         val s = _ui.value
@@ -1064,8 +1134,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             delay(60)
-            val cols = 5
-            val rows = 6
+            val cols = 8
+            val rows = 10
             val seen = mutableSetOf<Int>()
             val labels = mutableListOf<BiomeLabel>()
             for (r in 1 until rows) {
@@ -1109,6 +1179,69 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 i += 4
             }
             _ui.update { it.copy(structureMarkers = out) }
+            // Compute deterministic seeded loot containers directly from real cubiomes structure positions
+            if (out.isEmpty()) {
+                _ui.update { st ->
+                    st.copy(
+                        lootMarkers = emptyList(),
+                        lootContainers = st.lootContainers.map { c -> c.copy(estimatedCount = 0) }
+                    )
+                }
+            } else {
+                val stTypes = out.map { it.type }.toIntArray()
+                val stXs = out.map { it.x }.toIntArray()
+                val stZs = out.map { it.z }.toIntArray()
+                val lootRaw = CubiomesNative.computeLootContainers(s.seedLong, stTypes, stXs, stZs)
+                val lootKeys = arrayOf("chest", "cartchest", "barrel", "arch", "pot", "dispenser")
+                val markersOut = mutableListOf<LootMarker>()
+                val totals = mutableMapOf<String, Int>()
+                var li = 0
+                while (li + 4 < lootRaw.size) {
+                    val code = lootRaw[li]
+                    if (code in lootKeys.indices) {
+                        val k = lootKeys[code]
+                        val cnt = lootRaw[li + 4]
+                        markersOut.add(LootMarker(k, lootRaw[li + 1], lootRaw[li + 2], lootRaw[li + 3], cnt))
+                        totals[k] = (totals[k] ?: 0) + cnt
+                    }
+                    li += 5
+                }
+                _ui.update { st ->
+                    st.copy(
+                        lootMarkers = markersOut,
+                        lootContainers = st.lootContainers.map { c -> c.copy(estimatedCount = totals[c.key] ?: 0) }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun refreshCaveVolumeIfNeeded() {
+        val s = _ui.value
+        if (s.dimension != McDimension.OVERWORLD || !(s.is3DMode || s.isFlyMode)) return
+        val wantCaves = s.yLevel < (s.surfaceApproxY - 4) || (s.isFlyMode && s.flyCameraY < s.surfaceApproxY - 2)
+        if (!wantCaves) {
+            if (s.caveVolume != null) _ui.update { it.copy(caveVolume = null) }
+            return
+        }
+        caveJob?.cancel()
+        caveJob = viewModelScope.launch(Dispatchers.Default) {
+            val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
+            val cx = s.centerX.roundToInt()
+            val cz = s.centerZ.roundToInt()
+            val gridXZ = 28
+            val stepXZ = 3
+            val yMin = -60
+            val yMax = (s.surfaceApproxY - 6).coerceIn(-40, 64)
+            val stepY = 4
+            val prev = s.caveVolume
+            if (prev != null && prev.seed == s.seedLong && abs(cx - prev.centerX) <= 18 && abs(cz - prev.centerZ) <= 18 && prev.yMax == yMax) return@launch
+            val raw = CubiomesNative.getCaveVolume(s.seedLong, ver.cubiomesMc, s.largeBiomes, cx, cz, gridXZ, stepXZ, yMin, yMax, stepY)
+            if (raw != null && raw.isNotEmpty()) {
+                _ui.update {
+                    it.copy(caveVolume = CaveVolumeData(s.seedLong, cx, cz, gridXZ, stepXZ, yMin, yMax, stepY, raw))
+                }
+            }
         }
     }
 
@@ -1118,8 +1251,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             val s = _ui.value
             val prefs = preferences.value
             val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
-            // Dual-ring terrain: crisp 1:1 inner mesh (96..128 blocks) + 4:4 far horizon LOD (384x384 blocks)
-            val innerGrid = (prefs.flyRenderChunks * 12).coerceIn(96, 128)
+            // Accurate 16 blocks per chunk (6/8/10 ch -> 96/128/160 blocks) + 384x384 far horizon LOD
+            val innerGrid = (prefs.flyRenderChunks * 16).coerceIn(96, 160)
             val innerStep = 1
             val cx = s.centerX.roundToInt()
             val cz = s.centerZ.roundToInt()
@@ -1128,11 +1261,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 cx, cz, innerGrid, innerStep
             )
 
-            // Only regenerate the outer 384x384 LOD ring when center moves >32 blocks or world changes
+            // Regenerate outer 384x384 LOD ring when center moves >32 blocks, seed, version, or dimension changes
             val prevFar = s.farTerrain3D
             val needFar = prevFar == null ||
                 prevFar.seed != s.seedLong ||
                 prevFar.mcVersion != ver.cubiomesMc ||
+                prevFar.dim != s.dimension.cubiomesDim ||
                 prevFar.largeBiomes != s.largeBiomes ||
                 abs(cx - prevFar.centerX) > 32 ||
                 abs(cz - prevFar.centerZ) > 32
@@ -1146,10 +1280,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             } else null
 
             val newInner = if (rawInner != null && rawInner.size == innerGrid * innerGrid * 2) {
-                Terrain3DData(innerGrid, innerStep, cx, cz, s.seedLong, ver.cubiomesMc, s.largeBiomes, rawInner)
+                Terrain3DData(innerGrid, innerStep, cx, cz, s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes, rawInner)
             } else null
             val newFar = if (rawFar != null && rawFar.size == farGrid * farGrid * 2) {
-                Terrain3DData(farGrid, farStep, cx, cz, s.seedLong, ver.cubiomesMc, s.largeBiomes, rawFar)
+                Terrain3DData(farGrid, farStep, cx, cz, s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes, rawFar)
             } else prevFar
 
             if (newInner != null) {
@@ -1163,7 +1297,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                         farTerrain3D = newFar
                     )
                 }
-                // Keep 3D structure beacons fresh for the wider 384x384 horizon
+                refreshCaveVolumeIfNeeded()
                 if (s.showStructuresGlobal && s.enabledStructures.isNotEmpty()) {
                     scheduleOverlaysAndLabels(includeStructures = true)
                 }

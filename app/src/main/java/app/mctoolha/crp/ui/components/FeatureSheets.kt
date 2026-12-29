@@ -67,7 +67,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.mctoolha.crp.data.PinEntity
+import app.mctoolha.crp.data.ShaderQuality
+import app.mctoolha.crp.data.TimeOfDay
 import app.mctoolha.crp.data.UserPreferences
+import app.mctoolha.crp.data.WeatherMode
 import app.mctoolha.crp.model.McCatalog
 import app.mctoolha.crp.ui.icons.PixelSprites
 import app.mctoolha.crp.ui.theme.ThemeMode
@@ -633,7 +636,7 @@ private fun StructuresSheet(ui: MapUiState, vm: MapViewModel) {
 
 @Composable
 private fun LootSheet(ui: MapUiState, vm: MapViewModel) {
-    SheetHeader("Loot Containers", "Estimasi jumlah kontainer per struktur terlihat")
+    SheetHeader("Loot Containers", "Kontainer deterministik per seed pada struktur area aktif")
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -944,9 +947,63 @@ private fun DisplayAndThemeSheet(ui: MapUiState, prefs: UserPreferences, vm: Map
         item {
             ToggleCard(
                 title = "3D Terrain Saat Zoom In",
-                subtitle = "Otomatis masuk 3D saat zoom < 450 blok",
+                subtitle = "Otomatis masuk 3D saat zoom < 200 blok",
                 checked = prefs.show3dWhenZoomed,
                 onCheckedChange = { vm.updateDisplay(show3dWhenZoomed = it) }
+            )
+        }
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Kualitas Shader & Atmosfer 3D", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        ShaderQuality.entries.forEach { q ->
+                            FilterChip(
+                                selected = prefs.shaderQuality == q,
+                                onClick = { vm.updateDisplay(shaderQuality = q) },
+                                label = { Text(q.label, maxLines = 1) },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            )
+                        }
+                    }
+                    Text("Waktu (Time of Day)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        TimeOfDay.entries.forEach { t ->
+                            FilterChip(
+                                selected = prefs.timeOfDay == t,
+                                onClick = { vm.updateDisplay(timeOfDay = t) },
+                                label = { Text(t.label, maxLines = 1) },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            )
+                        }
+                    }
+                    Text("Cuaca (Weather)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        WeatherMode.entries.forEach { w ->
+                            FilterChip(
+                                selected = prefs.weather == w,
+                                onClick = { vm.updateDisplay(weather = w) },
+                                label = { Text(w.label, maxLines = 1) },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            ToggleCard(
+                title = "Awan 3D (Clouds)",
+                subtitle = "Lapisan awan di atas Overworld",
+                checked = prefs.showClouds,
+                onCheckedChange = { vm.updateDisplay(showClouds = it) }
             )
         }
         item {
@@ -1014,6 +1071,14 @@ private fun DisplayAndThemeSheet(ui: MapUiState, prefs: UserPreferences, vm: Map
                 subtitle = "Redupkan bioma lain saat filter Biomes aktif",
                 checked = prefs.dimUnhighlightedBiomes,
                 onCheckedChange = { vm.updateDisplay(dimUnhighlightedBiomes = it) }
+            )
+        }
+        item {
+            ToggleCard(
+                title = "Watermark Screenshot",
+                subtitle = "Sertakan seed & koordinat di gambar tangkapan layar",
+                checked = prefs.watermarkOnScreenshot,
+                onCheckedChange = { vm.updateDisplay(watermarkOnScreenshot = it) }
             )
         }
         item {
@@ -1128,7 +1193,7 @@ private fun SlimeBaseSheet(ui: MapUiState, prefs: UserPreferences, vm: MapViewMo
         OutlinedTextField(
             value = maxDist,
             onValueChange = { maxDist = it },
-            label = { Text("Jarak maksimal (blok)") },
+            label = { Text("Jarak maksimal (blok, maks 5120)") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             shape = RoundedCornerShape(16.dp),
@@ -1178,10 +1243,7 @@ private fun SlimeBaseSheet(ui: MapUiState, prefs: UserPreferences, vm: MapViewMo
             ) {
                 items(ui.slimeClusters) { cl ->
                     Surface(
-                        onClick = {
-                            vm.updateDisplay(showSlimeChunks = true)
-                            vm.goToCoordinates(cl.blockX, cl.blockZ)
-                        },
+                        onClick = { vm.jumpToSlimeCluster(cl.blockX, cl.blockZ) },
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth()

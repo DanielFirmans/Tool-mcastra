@@ -100,4 +100,24 @@ object CubiomesNative {
         gridSize: Int,
         blockStep: Int
     ): IntArray?
+
+    external fun getCaveVolume(
+        seed: Long,
+        mcVersion: Int,
+        largeBiomes: Boolean,
+        centerBlockX: Int,
+        centerBlockZ: Int,
+        gridXZ: Int,
+        stepXZ: Int,
+        yMin: Int,
+        yMax: Int,
+        stepY: Int
+    ): ByteArray?
+
+    external fun computeLootContainers(
+        seed: Long,
+        structTypes: IntArray,
+        structXs: IntArray,
+        structZs: IntArray
+    ): IntArray
 }

@@ -213,7 +213,10 @@ fun MainScreen(vm: MapViewModel) {
                 Voxel3DGLView(
                     terrain = ui.terrain3D,
                     farTerrain = ui.farTerrain3D,
+                    caveVolume = ui.caveVolume,
                     markers = ui.structureMarkers,
+                    lootMarkers = ui.lootMarkers,
+                    showLootOverlay = ui.showLootOverlay,
                     dimension = ui.dimension,
                     worldX = ui.centerX,
                     worldZ = ui.centerZ,
@@ -224,6 +227,10 @@ fun MainScreen(vm: MapViewModel) {
                     pitchDeg = ui.cameraPitchDeg,
                     distance = ui.cameraDistance3D,
                     isFlyMode = ui.isFlyMode,
+                    shaderQuality = prefs.shaderQuality,
+                    timeOfDay = prefs.timeOfDay,
+                    weather = prefs.weather,
+                    showClouds = prefs.showClouds,
                     selectedX = ui.selectedPoint?.x,
                     selectedY = ui.selectedPoint?.y,
                     selectedZ = ui.selectedPoint?.z,
@@ -322,7 +329,7 @@ fun MainScreen(vm: MapViewModel) {
                             modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
                         ) {
                             Text(
-                                text = "Y ${ui.yLevel}",
+                                text = "You're at Y ${ui.yLevel}",
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.labelLarge
                             )
@@ -605,7 +612,9 @@ fun MainScreen(vm: MapViewModel) {
                 // Real-time Coordinate & Proportional Scale Bar (always shown in bottom-left)
                 val density = LocalDensity.current.density
                 val (scaleBlocks, scaleWidthDp) = if (ui.is3DMode || ui.isFlyMode) {
-                    2 to 34f
+                    val approx = ((if (ui.isFlyMode) 16f else ui.cameraDistance3D * 0.14f)).roundToInt().coerceIn(2, 32)
+                    val nice3d = listOf(2, 4, 8, 16, 32).lastOrNull { it <= approx } ?: 2
+                    nice3d to 34f
                 } else {
                     val targetBlocks = ui.blocksPerPixel * (60f * density)
                     val niceSteps = listOf(10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000)
@@ -625,7 +634,11 @@ fun MainScreen(vm: MapViewModel) {
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = "X ${ui.centerX.roundToInt()} · Y ${if (ui.isFlyMode) ui.flyCameraY.roundToInt() else ui.yLevel} · Z ${ui.centerZ.roundToInt()}",
+                            text = if (ui.isFlyMode) {
+                                "X ${ui.centerX.roundToInt()} · Fly Y ${ui.flyCameraY.roundToInt()} (Cut ${ui.yLevel}) · Z ${ui.centerZ.roundToInt()}"
+                            } else {
+                                "X ${ui.centerX.roundToInt()} · Y ${ui.yLevel} · Z ${ui.centerZ.roundToInt()}"
+                            },
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp
                         )
@@ -710,10 +723,10 @@ fun MainScreen(vm: MapViewModel) {
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        ToolbarButton("Find", Icons.Rounded.Search, ui.activeSheet == ActiveSheet.FIND) { vm.setActiveSheet(ActiveSheet.FIND) }
+                        ToolbarButton("Biomes", Icons.Rounded.GridView, ui.activeSheet == ActiveSheet.BIOMES) { vm.setActiveSheet(ActiveSheet.BIOMES) }
                         ToolbarButton("Structures", Icons.Rounded.LocationCity, ui.activeSheet == ActiveSheet.STRUCTURES) { vm.setActiveSheet(ActiveSheet.STRUCTURES) }
                         ToolbarButton("Loot", Icons.Rounded.Inventory2, ui.activeSheet == ActiveSheet.LOOT) { vm.setActiveSheet(ActiveSheet.LOOT) }
-                        ToolbarButton("Biomes", Icons.Rounded.GridView, ui.activeSheet == ActiveSheet.BIOMES) { vm.setActiveSheet(ActiveSheet.BIOMES) }
+                        ToolbarButton("Find", Icons.Rounded.Search, ui.activeSheet == ActiveSheet.FIND) { vm.setActiveSheet(ActiveSheet.FIND) }
                         ToolbarButton("Pins", Icons.Rounded.Flag, ui.activeSheet == ActiveSheet.PINS) { vm.setActiveSheet(ActiveSheet.PINS) }
                         ToolbarButton("Display", Icons.Rounded.Layers, ui.activeSheet == ActiveSheet.DISPLAY) { vm.setActiveSheet(ActiveSheet.DISPLAY) }
                         ToolbarButton("Go to", Icons.Rounded.MyLocation, ui.activeSheet == ActiveSheet.GOTO) { vm.setActiveSheet(ActiveSheet.GOTO) }

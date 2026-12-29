@@ -256,6 +256,27 @@ fun Interactive2DMapCanvas(
                 }
             }
 
+            // Offline Loot Container Markers (deterministic seeded positions from cubiomes structures)
+            if (ui.showLootOverlay && !hideSmallStructures) {
+                val enabledKeys = ui.lootContainers.filter { it.enabled }.map { it.key }.toSet()
+                for (lm in ui.lootMarkers) {
+                    if (lm.key !in enabledKeys) continue
+                    val sx = size.width / 2f + (lm.x - ui.centerX) / ui.blocksPerPixel
+                    val sy = size.height / 2f + (lm.z - ui.centerZ) / ui.blocksPerPixel
+                    if (sx in -32f..(size.width + 32f) && sy in -32f..(size.height + 32f)) {
+                        val sz = 28
+                        drawCircle(Color(0xFFF59E0B), radius = sz * 0.54f, center = Offset(sx, sy))
+                        drawCircle(Color(0xFF1F160A), radius = sz * 0.46f, center = Offset(sx, sy))
+                        drawImage(
+                            image = PixelSprites.get(lm.key),
+                            dstOffset = IntOffset((sx - sz * 0.38f).roundToInt(), (sy - sz * 0.38f).roundToInt()),
+                            dstSize = IntSize((sz * 0.76f).roundToInt(), (sz * 0.76f).roundToInt()),
+                            filterQuality = FilterQuality.None
+                        )
+                    }
+                }
+            }
+
             // Offline Saved Pins
             for (pin in pins) {
                 val sx = size.width / 2f + (pin.x - ui.centerX) / ui.blocksPerPixel
@@ -323,8 +344,8 @@ fun FlyOverlayControls(
         }
     }
 
-    val bottomPad = if (hasSelection) 140.dp else 72.dp
-    val barBottomPad = if (hasSelection) 78.dp else 14.dp
+    val barBottomPad = if (hasSelection) 124.dp else 46.dp
+    val bottomPad = if (hasSelection) 184.dp else 108.dp
 
     Box(modifier = modifier.fillMaxSize()) {
         // Virtual Joystick (Bottom-Left)

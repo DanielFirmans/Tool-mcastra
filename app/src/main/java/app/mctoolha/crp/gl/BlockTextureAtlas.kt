@@ -233,7 +233,10 @@ object BlockTextureAtlas {
                     }
                     T_SAND -> shade(0xFFE0D18D.toInt(), h / 2)
                     T_SNOW -> shade(0xFFEDF3F6.toInt(), h / 4)
-                    T_WATER -> shade(0xD83576C4.toInt(), h / 2)
+                    T_WATER -> {
+                        val ripple = ((x + y * 2) % 6 == 0)
+                        shade(if (ripple) 0xFFECF6FF.toInt() else 0xFFD0E6F8.toInt(), h / 3)
+                    }
                     T_OAK_LOG -> {
                         val bark = if (x % 3 == 0) -14 else 6
                         shade(0xFF6B5032.toInt(), bark + h / 3)

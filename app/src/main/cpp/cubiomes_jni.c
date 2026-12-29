@@ -603,7 +603,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
         jlong seed, jint mcVersion, jint dim, jboolean largeBiomes,
         jint centerBlockX, jint centerBlockZ, jint gridSize, jint blockStep) {
 
-    if (gridSize <= 0 || gridSize > 128) gridSize = 64;
+    if (gridSize <= 0 || gridSize > 160) gridSize = 96;
     if (blockStep < 1) blockStep = 1;
 
     Generator *g = getCachedGenerator(mcVersion, dim, largeBiomes ? LARGE_BIOMES : 0, (uint64_t)seed);
@@ -628,6 +628,30 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
         coarseY = (float *)malloc((size_t)coarseW * (size_t)coarseH * sizeof(float));
         if (coarseY && sn) {
             mapApproxHeight(coarseY, NULL, g, sn, baseCx, baseCz, coarseW, coarseH);
+            // Gentle 3x3 binomial smoothing eliminates Voronoi 1:4 jitter stair-step checkerboards
+            float *smooth = (float *)malloc((size_t)coarseW * (size_t)coarseH * sizeof(float));
+            if (smooth) {
+                for (int cz = 0; cz < coarseH; cz++) {
+                    for (int cx = 0; cx < coarseW; cx++) {
+                        if (cz == 0 || cz == coarseH - 1 || cx == 0 || cx == coarseW - 1) {
+                            smooth[cz * coarseW + cx] = coarseY[cz * coarseW + cx];
+                        } else {
+                            float s = coarseY[(cz - 1) * coarseW + (cx - 1)]
+                                    + 2.0f * coarseY[(cz - 1) * coarseW + cx]
+                                    + coarseY[(cz - 1) * coarseW + (cx + 1)]
+                                    + 2.0f * coarseY[cz * coarseW + (cx - 1)]
+                                    + 4.0f * coarseY[cz * coarseW + cx]
+                                    + 2.0f * coarseY[cz * coarseW + (cx + 1)]
+                                    + coarseY[(cz + 1) * coarseW + (cx - 1)]
+                                    + 2.0f * coarseY[(cz + 1) * coarseW + cx]
+                                    + coarseY[(cz + 1) * coarseW + (cx + 1)];
+                            smooth[cz * coarseW + cx] = s * (1.0f / 16.0f);
+                        }
+                    }
+                }
+                free(coarseY);
+                coarseY = smooth;
+            }
         }
     }
 
@@ -659,8 +683,10 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
                 float h1 = h01 + (h11 - h01) * tx;
                 y = (int)roundf(h0 + (h1 - h0) * tz);
 
-                if (biome == ocean || biome == deep_ocean || biome == cold_ocean || biome == deep_cold_ocean) {
-                    if (y > 59) y = 59;
+                if (isOceanic(biome)) {
+                    if (y > 58) y = 58;
+                } else if (biome == river || biome == frozen_river) {
+                    if (y > 60) y = 60;
                 }
             } else if (dim == DIM_NETHER) {
                 y = 48 + (int)(20.0 * sin(bx * 0.04) * cos(bz * 0.04));

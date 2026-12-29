@@ -212,6 +212,8 @@ fun MainScreen(vm: MapViewModel) {
             if (ui.is3DMode || ui.isFlyMode) {
                 Voxel3DGLView(
                     terrain = ui.terrain3D,
+                    farTerrain = ui.farTerrain3D,
+                    markers = ui.structureMarkers,
                     dimension = ui.dimension,
                     worldX = ui.centerX,
                     worldZ = ui.centerZ,

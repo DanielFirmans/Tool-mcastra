@@ -138,6 +138,7 @@ data class MapUiState(
     val isSearching: Boolean = false,
     val slimeClusters: List<SlimeClusterResult> = emptyList(),
     val terrain3D: Terrain3DData? = null,
+    val farTerrain3D: Terrain3DData? = null,
     val customPackLoaded: Boolean = false,
     val toastMessage: String? = null
 ) {
@@ -315,6 +316,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 findResults = emptyList(),
                 slimeClusters = emptyList(),
                 terrain3D = null,
+                farTerrain3D = null,
                 activeSheet = ActiveSheet.NONE
             )
         }
@@ -345,7 +347,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 dimension = dim,
                 selectedPoint = null,
                 findResults = emptyList(),
-                terrain3D = null
+                terrain3D = null,
+                farTerrain3D = null
             )
         }
         requestVisibleTiles()
@@ -427,8 +430,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val prefs = preferences.value
         val cur = _ui.value
         if (cur.is3DMode || cur.isFlyMode) {
-            val nextDist = (cur.cameraDistance3D / factor).coerceIn(10f, 110f)
-            if (nextDist >= 106f && !cur.isFlyMode) {
+            val nextDist = (cur.cameraDistance3D / factor).coerceIn(10f, 130f)
+            if (nextDist >= 126f && !cur.isFlyMode) {
                 // Smooth auto-return from 3D back to 2D with proportional span outside threshold
                 _ui.update {
                     it.copy(
@@ -1044,8 +1047,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val prefs = preferences.value
         val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
 
-        val halfW = (s.viewportWidthPx / 2f) * s.blocksPerPixel
-        val halfH = (s.viewportHeightPx / 2f) * s.blocksPerPixel
+        val rawHalfW = (s.viewportWidthPx / 2f) * s.blocksPerPixel
+        val rawHalfH = (s.viewportHeightPx / 2f) * s.blocksPerPixel
+        val halfW = if (s.is3DMode || s.isFlyMode) maxOf(rawHalfW, 192f) else rawHalfW
+        val halfH = if (s.is3DMode || s.isFlyMode) maxOf(rawHalfH, 192f) else rawHalfH
         val minX = (s.centerX - halfW).roundToInt()
         val maxX = (s.centerX + halfW).roundToInt()
         val minZ = (s.centerZ - halfH).roundToInt()
@@ -1113,24 +1118,54 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             val s = _ui.value
             val prefs = preferences.value
             val ver = McCatalog.resolveVersion(s.isBedrock, s.versionLabel)
-            // Expanded grid (default 78 blocks, up to 96) thanks to bilinear 1:4 height sampling
-            val grid = (prefs.flyRenderChunks * 9).coerceIn(60, 96)
-            val step = 1
+            // Dual-ring terrain: crisp 1:1 inner mesh (96..128 blocks) + 4:4 far horizon LOD (384x384 blocks)
+            val innerGrid = (prefs.flyRenderChunks * 12).coerceIn(96, 128)
+            val innerStep = 1
             val cx = s.centerX.roundToInt()
             val cz = s.centerZ.roundToInt()
-            val raw = CubiomesNative.getTerrainGrid(
+            val rawInner = CubiomesNative.getTerrainGrid(
                 s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes,
-                cx, cz, grid, step
+                cx, cz, innerGrid, innerStep
             )
-            if (raw != null && raw.size == grid * grid * 2) {
-                val half = grid / 2
-                val surfH = raw[(half * grid + half) * 2]
+
+            // Only regenerate the outer 384x384 LOD ring when center moves >32 blocks or world changes
+            val prevFar = s.farTerrain3D
+            val needFar = prevFar == null ||
+                prevFar.seed != s.seedLong ||
+                prevFar.mcVersion != ver.cubiomesMc ||
+                prevFar.largeBiomes != s.largeBiomes ||
+                abs(cx - prevFar.centerX) > 32 ||
+                abs(cz - prevFar.centerZ) > 32
+            val farGrid = 96
+            val farStep = 4
+            val rawFar = if (needFar) {
+                CubiomesNative.getTerrainGrid(
+                    s.seedLong, ver.cubiomesMc, s.dimension.cubiomesDim, s.largeBiomes,
+                    cx, cz, farGrid, farStep
+                )
+            } else null
+
+            val newInner = if (rawInner != null && rawInner.size == innerGrid * innerGrid * 2) {
+                Terrain3DData(innerGrid, innerStep, cx, cz, s.seedLong, ver.cubiomesMc, s.largeBiomes, rawInner)
+            } else null
+            val newFar = if (rawFar != null && rawFar.size == farGrid * farGrid * 2) {
+                Terrain3DData(farGrid, farStep, cx, cz, s.seedLong, ver.cubiomesMc, s.largeBiomes, rawFar)
+            } else prevFar
+
+            if (newInner != null) {
+                val half = innerGrid / 2
+                val surfH = newInner.packedHeightAndColor[(half * innerGrid + half) * 2]
                 val clampedSurf = surfH.coerceIn(-64, 320)
                 _ui.update {
                     it.copy(
                         surfaceApproxY = if (s.dimension == McDimension.OVERWORLD) clampedSurf else it.surfaceApproxY,
-                        terrain3D = Terrain3DData(grid, step, cx, cz, s.seedLong, ver.cubiomesMc, s.largeBiomes, raw)
+                        terrain3D = newInner,
+                        farTerrain3D = newFar
                     )
+                }
+                // Keep 3D structure beacons fresh for the wider 384x384 horizon
+                if (s.showStructuresGlobal && s.enabledStructures.isNotEmpty()) {
+                    scheduleOverlaysAndLabels(includeStructures = true)
                 }
             }
         }

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import app.mctoolha.crp.model.MapStructureMarker
 import app.mctoolha.crp.model.McDimension
 import app.mctoolha.crp.viewmodel.Terrain3DData
 import java.nio.ByteBuffer
@@ -47,20 +48,31 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 
-private const val FLOATS_PER_VERTEX = 6 // x, y, z, u, v, lightShade
+private const val FLOATS_PER_VERTEX = 9 // x, y, z, u, v, r, g, b, a
 
 private data class VoxelBlockInfo(val x: Int, val y: Int, val z: Int, val name: String)
 
 private data class BuiltMesh(
-    val buffer: FloatBuffer,
-    val vertexCount: Int,
+    val opaqueBuffer: FloatBuffer,
+    val opaqueCount: Int,
+    val waterBuffer: FloatBuffer,
+    val waterCount: Int,
     val terrain: Terrain3DData
 )
 
-private class VoxelMeshBuilder(private val maxQuads: Int = 38000) {
-    private val data = FloatArray(maxQuads * 6 * FLOATS_PER_VERTEX)
+private class VoxelMeshBuilder(initialQuads: Int = 16384, private val maxQuads: Int = 180000) {
+    private var data = FloatArray(initialQuads * 6 * FLOATS_PER_VERTEX)
     var vertexCount = 0
         private set
+
+    private fun ensureCapacity(extraVertices: Int) {
+        val needed = (vertexCount + extraVertices) * FLOATS_PER_VERTEX
+        if (needed <= data.size) return
+        val maxFloats = maxQuads * 6 * FLOATS_PER_VERTEX
+        if (data.size >= maxFloats) return
+        val nextSize = (data.size * 2).coerceAtLeast(needed).coerceAtMost(maxFloats)
+        data = data.copyOf(nextSize)
+    }
 
     fun addQuad(
         x0: Float, y0: Float, z0: Float,
@@ -68,9 +80,10 @@ private class VoxelMeshBuilder(private val maxQuads: Int = 38000) {
         x2: Float, y2: Float, z2: Float,
         x3: Float, y3: Float, z3: Float,
         tileIndex: Int,
-        shade: Float
+        r: Float, g: Float, b: Float, a: Float = 1f
     ) {
-        if (vertexCount + 6 > data.size / FLOATS_PER_VERTEX) return
+        ensureCapacity(6)
+        if ((vertexCount + 6) * FLOATS_PER_VERTEX > data.size) return
         val col = tileIndex % BlockTextureAtlas.GRID
         val row = tileIndex / BlockTextureAtlas.GRID
         val step = 1f / BlockTextureAtlas.GRID
@@ -80,53 +93,98 @@ private class VoxelMeshBuilder(private val maxQuads: Int = 38000) {
         val u1 = (col + 1) * step - pad
         val v1 = (row + 1) * step - pad
 
-        push(x0, y0, z0, u0, v1, shade)
-        push(x1, y1, z1, u1, v1, shade)
-        push(x2, y2, z2, u1, v0, shade)
+        push(x0, y0, z0, u0, v1, r, g, b, a)
+        push(x1, y1, z1, u1, v1, r, g, b, a)
+        push(x2, y2, z2, u1, v0, r, g, b, a)
 
-        push(x0, y0, z0, u0, v1, shade)
-        push(x2, y2, z2, u1, v0, shade)
-        push(x3, y3, z3, u0, v0, shade)
+        push(x0, y0, z0, u0, v1, r, g, b, a)
+        push(x2, y2, z2, u1, v0, r, g, b, a)
+        push(x3, y3, z3, u0, v0, r, g, b, a)
     }
 
-    fun addCubeFaces(
+    fun addBoxFaces(
         x: Float, y: Float, z: Float,
+        sizeXZ: Float,
         topTile: Int, sideTile: Int, botTile: Int,
+        tr: Float, tg: Float, tb: Float,
+        sr: Float, sg: Float, sb: Float,
         drawTop: Boolean, drawBot: Boolean,
         drawNorth: Boolean, drawSouth: Boolean,
         drawWest: Boolean, drawEast: Boolean
     ) {
-        val x1 = x + 1f
+        val x1 = x + sizeXZ
         val y1 = y + 1f
-        val z1 = z + 1f
-        if (drawTop) addQuad(x, y1, z1, x1, y1, z1, x1, y1, z, x, y1, z, topTile, 1.0f)
-        if (drawBot) addQuad(x, y, z, x1, y, z, x1, y, z1, x, y, z1, botTile, 0.52f)
-        if (drawSouth) addQuad(x, y, z1, x1, y, z1, x1, y1, z1, x, y1, z1, sideTile, 0.80f)
-        if (drawNorth) addQuad(x1, y, z, x, y, z, x, y1, z, x1, y1, z, sideTile, 0.72f)
-        if (drawEast) addQuad(x1, y, z1, x1, y, z, x1, y1, z, x1, y1, z1, sideTile, 0.86f)
-        if (drawWest) addQuad(x, y, z, x, y, z1, x, y1, z1, x, y1, z, sideTile, 0.68f)
+        val z1 = z + sizeXZ
+        if (drawTop) addQuad(x, y1, z1, x1, y1, z1, x1, y1, z, x, y1, z, topTile, tr, tg, tb)
+        if (drawBot) addQuad(x, y, z, x1, y, z, x1, y, z1, x, y, z1, botTile, sr * 0.52f, sg * 0.52f, sb * 0.52f)
+        if (drawSouth) addQuad(x, y, z1, x1, y, z1, x1, y1, z1, x, y1, z1, sideTile, sr * 0.80f, sg * 0.80f, sb * 0.80f)
+        if (drawNorth) addQuad(x1, y, z, x, y, z, x, y1, z, x1, y1, z, sideTile, sr * 0.72f, sg * 0.72f, sb * 0.72f)
+        if (drawEast) addQuad(x1, y, z1, x1, y, z, x1, y1, z, x1, y1, z1, sideTile, sr * 0.86f, sg * 0.86f, sb * 0.86f)
+        if (drawWest) addQuad(x, y, z, x, y, z1, x, y1, z1, x, y1, z, sideTile, sr * 0.68f, sg * 0.68f, sb * 0.68f)
     }
 
-    private fun push(x: Float, y: Float, z: Float, u: Float, v: Float, s: Float) {
+    private fun push(x: Float, y: Float, z: Float, u: Float, v: Float, r: Float, g: Float, b: Float, a: Float) {
         val i = vertexCount * FLOATS_PER_VERTEX
         data[i] = x
         data[i + 1] = y
         data[i + 2] = z
         data[i + 3] = u
         data[i + 4] = v
-        data[i + 5] = s
+        data[i + 5] = r
+        data[i + 6] = g
+        data[i + 7] = b
+        data[i + 8] = a
         vertexCount++
     }
 
     fun toFloatBuffer(): FloatBuffer {
         val floatCount = vertexCount * FLOATS_PER_VERTEX
-        val buf = ByteBuffer.allocateDirect(floatCount * 4)
+        val buf = ByteBuffer.allocateDirect((floatCount * 4).coerceAtLeast(4))
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
-        buf.put(data, 0, floatCount)
+        if (floatCount > 0) buf.put(data, 0, floatCount)
         buf.position(0)
         return buf
     }
+}
+
+private fun isOceanBiome(b: Int): Boolean =
+    b == 0 || b == 24 || b == 44 || b == 45 || b == 46 || b == 47 || b == 48 || b == 49 || b == 50
+
+private fun isWaterBiome(b: Int): Boolean = isOceanBiome(b) || b == 7 || b == 10 || b == 11
+
+private fun isDesertBiome(b: Int): Boolean = b == 2 || b == 16 || b == 37 || b == 38 || b == 39 || b == 165 || b == 166 || b == 167
+
+private fun isSnowBiome(b: Int): Boolean =
+    b == 12 || b == 13 || b == 26 || b == 30 || b == 140 || b == 178 || b == 179 || b == 180 || b == 181
+
+private fun grassTint(b: Int): FloatArray = when (b) {
+    5, 30, 32, 160, 161 -> floatArrayOf(0.76f, 0.90f, 0.85f)      // Taiga / cold pine
+    29 -> floatArrayOf(0.64f, 0.78f, 0.56f)                       // Dark Forest
+    35, 36, 163, 164 -> floatArrayOf(1.16f, 1.06f, 0.64f)         // Savanna
+    21, 22, 23, 149, 168, 169 -> floatArrayOf(0.84f, 1.14f, 0.58f) // Jungle
+    6, 134, 184 -> floatArrayOf(0.78f, 0.80f, 0.56f)              // Swamp / Mangrove
+    27, 28, 155, 156 -> floatArrayOf(0.95f, 1.05f, 0.80f)         // Birch
+    177 -> floatArrayOf(0.88f, 1.08f, 0.74f)                      // Meadow
+    185 -> floatArrayOf(1.06f, 1.08f, 0.78f)                      // Cherry Grove grass
+    186 -> floatArrayOf(0.78f, 0.80f, 0.76f)                      // Pale Garden
+    14, 15 -> floatArrayOf(0.84f, 0.62f, 0.88f)                   // Mushroom Fields
+    37, 38, 39 -> floatArrayOf(0.95f, 0.62f, 0.45f)               // Badlands terracotta
+    else -> floatArrayOf(1.0f, 1.0f, 1.0f)
+}
+
+private fun beaconColor(key: String): FloatArray = when (key) {
+    "village" -> floatArrayOf(0.98f, 0.82f, 0.34f)
+    "stronghold" -> floatArrayOf(0.22f, 0.90f, 0.68f)
+    "ancient" -> floatArrayOf(0.18f, 0.84f, 0.92f)
+    "trial" -> floatArrayOf(0.92f, 0.54f, 0.28f)
+    "monument", "ocean_ruin" -> floatArrayOf(0.32f, 0.92f, 0.84f)
+    "outpost", "mansion" -> floatArrayOf(0.96f, 0.42f, 0.42f)
+    "portal" -> floatArrayOf(0.76f, 0.42f, 0.98f)
+    "fortress" -> floatArrayOf(1.0f, 0.45f, 0.18f)
+    "bastion" -> floatArrayOf(0.96f, 0.76f, 0.22f)
+    "end_city", "end_gateway" -> floatArrayOf(0.84f, 0.52f, 0.96f)
+    else -> floatArrayOf(0.88f, 0.94f, 1.0f)
 }
 
 class VoxelGLRenderer(
@@ -185,6 +243,8 @@ class VoxelGLRenderer(
 
     fun updateState(
         terrain: Terrain3DData?,
+        farTerrain: Terrain3DData?,
+        markers: List<MapStructureMarker>,
         dim: McDimension,
         worldX: Float,
         worldZ: Float,
@@ -207,7 +267,7 @@ class VoxelGLRenderer(
         surfaceApproxY = surfaceY.toFloat()
         camYawDeg = yawDeg
         camPitchDeg = pitchDeg
-        camDistance = distance.coerceIn(10f, 120f)
+        camDistance = distance.coerceIn(10f, 130f)
         flyMode = isFly
         flyEyeY = flyCameraY
 
@@ -224,14 +284,15 @@ class VoxelGLRenderer(
             return
         }
 
-        // Mesh key excludes yCut so dragging Y-Slider is 0ms instant via GPU uCutY,
-        // while seed/version/largeBiomes/dim/center trigger a rebuild.
-        val key = "${terrain.seed}_${terrain.mcVersion}_${terrain.largeBiomes}_${terrain.centerX}_${terrain.centerZ}_${terrain.gridSize}_${dim.cubiomesDim}"
+        val farKey = farTerrain?.let { "${it.centerX}_${it.centerZ}_${it.gridSize}" } ?: "none"
+        // Mesh key excludes yCut so dragging Y-Slider is 0ms instant via GPU uCutY.
+        val key = "${terrain.seed}_${terrain.mcVersion}_${terrain.largeBiomes}_${terrain.centerX}_${terrain.centerZ}_${terrain.gridSize}_${farKey}_${dim.cubiomesDim}_${markers.size}"
         if (key != lastMeshKey) {
             lastMeshKey = key
             if (activeMesh == null) onLoadingChanged(true)
+            val markerSnapshot = markers.toList()
             meshExecutor.execute {
-                val built = buildMeshOffThread(terrain, dim)
+                val built = buildMeshOffThread(terrain, farTerrain, markerSnapshot, dim)
                 if (key == lastMeshKey) {
                     activeMesh = built
                     onLoadingChanged(false)
@@ -242,11 +303,23 @@ class VoxelGLRenderer(
         }
     }
 
-    private fun buildMeshOffThread(terrain: Terrain3DData, dim: McDimension): BuiltMesh {
-        val n = terrain.gridSize
+    private fun emitTerrainRing(
+        data: Terrain3DData,
+        dim: McDimension,
+        opaque: VoxelMeshBuilder,
+        water: VoxelMeshBuilder,
+        skipMinX: Int? = null,
+        skipMaxX: Int? = null,
+        skipMinZ: Int? = null,
+        skipMaxZ: Int? = null,
+        withTrees: Boolean
+    ) {
+        val n = data.gridSize
         val half = n / 2
-        val packed = terrain.packedHeightAndColor
-        val builder = VoxelMeshBuilder(maxQuads = 48000)
+        val step = data.blockStep
+        val stepF = step.toFloat()
+        val packed = data.packedHeightAndColor
+        val seaLevel = 62
 
         val heights = IntArray(n * n)
         val biomes = IntArray(n * n)
@@ -255,24 +328,36 @@ class VoxelGLRenderer(
             biomes[i] = packed[i * 2 + 1]
         }
 
-        val seaLevel = 62
         for (gz in 0 until n) {
-            val wz = terrain.centerZ + (gz - half) * terrain.blockStep
+            val wz = data.centerZ + (gz - half) * step
             for (gx in 0 until n) {
-                val wx = terrain.centerX + (gx - half) * terrain.blockStep
+                val wx = data.centerX + (gx - half) * step
+                if (skipMinX != null && skipMaxX != null && skipMinZ != null && skipMaxZ != null) {
+                    if (wx >= skipMinX && wx + step <= skipMaxX && wz >= skipMinZ && wz + step <= skipMaxZ) continue
+                }
+
                 val idx = gz * n + gx
                 val h = heights[idx]
                 val b = biomes[idx]
-
                 if (dim == McDimension.THE_END && h <= -63) continue
 
-                val isOcean = dim == McDimension.OVERWORLD && (b == 0 || b == 24 || b == 44 || b == 45 || b == 46 || b == 47 || b == 48 || b == 49 || b == 50 || b == 10 || b == 7 || b == 11)
-                val isDesert = (b == 2 || b == 16 || b == 37 || b == 38 || b == 39)
-                val isSnow = (b == 12 || b == 13 || b == 26 || b == 30 || b == 140 || b == 178 || b == 179 || b == 180 || b == 181)
+                val hN = if (gz > 0) heights[(gz - 1) * n + gx] else h
+                val hS = if (gz < n - 1) heights[(gz + 1) * n + gx] else h
+                val hW = if (gx > 0) heights[gz * n + (gx - 1)] else h
+                val hE = if (gx < n - 1) heights[gz * n + (gx + 1)] else h
+
+                val isWater = dim == McDimension.OVERWORLD && isWaterBiome(b)
+                val isDesert = isDesertBiome(b)
+                val isSnow = isSnowBiome(b)
+                val nearWater = dim == McDimension.OVERWORLD &&
+                    (hN < seaLevel || hS < seaLevel || hW < seaLevel || hE < seaLevel)
+                val isShoreline = dim == McDimension.OVERWORLD && !isSnow && h in (seaLevel - 1)..(seaLevel + 2) && nearWater
 
                 val topTile: Int
                 val sideTile: Int
                 val botTile: Int
+                var tr = 1f; var tg = 1f; var tb = 1f
+                var sr = 1f; var sg = 1f; var sb = 1f
                 when (dim) {
                     McDimension.NETHER -> {
                         topTile = when (b) { 171 -> BlockTextureAtlas.T_CRIMSON; 172 -> BlockTextureAtlas.T_WARPED; else -> BlockTextureAtlas.T_NETHERRACK }
@@ -286,83 +371,176 @@ class VoxelGLRenderer(
                     }
                     McDimension.OVERWORLD -> when {
                         isSnow -> { topTile = BlockTextureAtlas.T_SNOW; sideTile = BlockTextureAtlas.T_DIRT; botTile = BlockTextureAtlas.T_STONE }
-                        isDesert -> { topTile = BlockTextureAtlas.T_SAND; sideTile = BlockTextureAtlas.T_SAND; botTile = BlockTextureAtlas.T_STONE }
-                        isOcean && h < seaLevel -> { topTile = BlockTextureAtlas.T_SAND; sideTile = BlockTextureAtlas.T_SAND; botTile = BlockTextureAtlas.T_STONE }
-                        else -> { topTile = BlockTextureAtlas.T_GRASS_TOP; sideTile = BlockTextureAtlas.T_GRASS_SIDE; botTile = BlockTextureAtlas.T_STONE }
+                        isDesert || isShoreline || (isWater && h < seaLevel) -> {
+                            topTile = BlockTextureAtlas.T_SAND; sideTile = BlockTextureAtlas.T_SAND; botTile = BlockTextureAtlas.T_STONE
+                            if (b in 37..39) { tr = 0.88f; tg = 0.56f; tb = 0.36f; sr = tr; sg = tg; sb = tb }
+                        }
+                        else -> {
+                            topTile = BlockTextureAtlas.T_GRASS_TOP
+                            sideTile = BlockTextureAtlas.T_GRASS_SIDE
+                            botTile = BlockTextureAtlas.T_STONE
+                            val gt = grassTint(b)
+                            tr = gt[0]; tg = gt[1]; tb = gt[2]
+                        }
                     }
                 }
 
-                val hN = if (gz > 0) heights[(gz - 1) * n + gx] else h - 10
-                val hS = if (gz < n - 1) heights[(gz + 1) * n + gx] else h - 10
-                val hW = if (gx > 0) heights[gz * n + (gx - 1)] else h - 10
-                val hE = if (gx < n - 1) heights[gz * n + (gx + 1)] else h - 10
+                // Subtle height contrast shading so slopes read cleanly without noisy checkerboard
+                val elevShade = if (dim == McDimension.OVERWORLD) ((h - 62) * 0.0028f).coerceIn(-0.14f, 0.14f) else 0f
+                val drawN = h > hN
+                val drawS = h > hS
+                val drawW = h > hW
+                val drawE = h > hE
 
-                // Top block in real world coordinates
-                builder.addCubeFaces(
-                    wx.toFloat(), h.toFloat(), wz.toFloat(),
-                    topTile = topTile, sideTile = sideTile, botTile = botTile,
+                opaque.addBoxFaces(
+                    wx.toFloat(), h.toFloat(), wz.toFloat(), stepF,
+                    topTile, sideTile, botTile,
+                    (tr + elevShade).coerceIn(0.45f, 1.25f),
+                    (tg + elevShade).coerceIn(0.45f, 1.25f),
+                    (tb + elevShade).coerceIn(0.45f, 1.25f),
+                    sr, sg, sb,
                     drawTop = true, drawBot = false,
-                    drawNorth = h > hN, drawSouth = h > hS, drawWest = h > hW, drawEast = h > hE
+                    drawNorth = drawN, drawSouth = drawS, drawWest = drawW, drawEast = drawE
                 )
 
                 // Cliff skirts (dirt then stone)
                 val minNeighbor = minOf(hN, hS, hW, hE)
-                val skirtDepth = (h - minNeighbor).coerceAtMost(24)
+                val maxSkirt = if (step == 1) 24 else 18
+                val skirtDepth = (h - minNeighbor).coerceAtMost(maxSkirt)
                 for (d in 1 until skirtDepth) {
                     val yy = h - d
                     val cliffTile = if (d <= 2) BlockTextureAtlas.T_DIRT else BlockTextureAtlas.T_STONE
-                    builder.addCubeFaces(
-                        wx.toFloat(), yy.toFloat(), wz.toFloat(),
-                        topTile = cliffTile, sideTile = cliffTile, botTile = cliffTile,
+                    opaque.addBoxFaces(
+                        wx.toFloat(), yy.toFloat(), wz.toFloat(), stepF,
+                        cliffTile, cliffTile, cliffTile,
+                        1f, 1f, 1f, 1f, 1f, 1f,
                         drawTop = false, drawBot = false,
                         drawNorth = yy > hN, drawSouth = yy > hS, drawWest = yy > hW, drawEast = yy > hE
                     )
                 }
 
-                // Water surface
+                // Depth-tinted translucent water pass (seabed & sandbars stay visible underneath!)
                 if (dim == McDimension.OVERWORLD && h < seaLevel) {
-                    builder.addQuad(
-                        wx.toFloat(), seaLevel + 0.85f, (wz + 1).toFloat(),
-                        (wx + 1).toFloat(), seaLevel + 0.85f, (wz + 1).toFloat(),
-                        (wx + 1).toFloat(), seaLevel + 0.85f, wz.toFloat(),
-                        wx.toFloat(), seaLevel + 0.85f, wz.toFloat(),
-                        BlockTextureAtlas.T_WATER, 0.95f
+                    val depth = (seaLevel - h).coerceIn(1, 24)
+                    val dt = (depth / 18f).coerceIn(0f, 1f)
+                    val wr = 0.24f + (0.08f - 0.24f) * dt
+                    val wg = 0.68f + (0.28f - 0.68f) * dt
+                    val wb = 0.88f + (0.60f - 0.88f) * dt
+                    val wa = 0.56f + (0.82f - 0.56f) * dt
+                    val waterY = if (withTrees) seaLevel + 0.85f else seaLevel + 0.81f
+                    water.addQuad(
+                        wx.toFloat(), waterY, wz + stepF,
+                        wx + stepF, waterY, wz + stepF,
+                        wx + stepF, waterY, wz.toFloat(),
+                        wx.toFloat(), waterY, wz.toFloat(),
+                        BlockTextureAtlas.T_WATER, wr, wg, wb, wa
                     )
                 }
 
-                // More natural sparse procedural biome trees
-                val treeAllowed = dim == McDimension.OVERWORLD && !isOcean && !isDesert &&
-                    h >= seaLevel && gx in 2 until (n - 2) && gz in 2 until (n - 2)
-                if (treeAllowed) {
-                    val th = abs((wx * 73856093) xor (wz * 19349663)) % 59
-                    val isForest = b == 4 || b == 5 || b == 27 || b == 29 || b == 30 || b == 132 || b == 21
-                    if ((isForest && th == 0) || (!isForest && th == 0 && abs(wx * 3 + wz * 5) % 4 == 0)) {
+                // Procedural biome trees (richer density in forests, pink Cherry Grove blossoms!)
+                if (withTrees && dim == McDimension.OVERWORLD && !isWater && !isDesert && !isShoreline &&
+                    h >= seaLevel && gx in 2 until (n - 2) && gz in 2 until (n - 2)) {
+                    val isCherry = b == 185
+                    val isDenseForest = b == 4 || b == 5 || b == 27 || b == 29 || b == 30 || b == 32 ||
+                        b == 132 || b == 21 || b == 168 || b == 155 || b == 185 || b == 186
+                    val mod = if (isDenseForest) 23 else 89
+                    val th = abs((wx * 73856093) xor (wz * 19349663)) % mod
+                    if (th == 0) {
                         val isSpruce = (b == 5 || b == 30 || b == 32)
                         val isBirch = (b == 27 || b == 155)
                         val logT = if (isBirch) BlockTextureAtlas.T_BIRCH_LOG else BlockTextureAtlas.T_OAK_LOG
                         val leafT = when {
+                            isCherry -> BlockTextureAtlas.T_SNOW
                             isSpruce -> BlockTextureAtlas.T_SPRUCE_LEAVES
                             isBirch -> BlockTextureAtlas.T_BIRCH_LEAVES
                             else -> BlockTextureAtlas.T_OAK_LEAVES
                         }
+                        val lr = if (isCherry) 0.98f else 1f
+                        val lg = if (isCherry) 0.68f else 1f
+                        val lb = if (isCherry) 0.82f else 1f
                         val trunkH = if (isSpruce) 4 else 3
                         for (ty in 1..trunkH) {
-                            builder.addCubeFaces(wx.toFloat(), (h + ty).toFloat(), wz.toFloat(), logT, logT, logT, false, false, true, true, true, true)
+                            opaque.addBoxFaces(wx.toFloat(), (h + ty).toFloat(), wz.toFloat(), 1f, logT, logT, logT, 1f, 1f, 1f, 1f, 1f, 1f, false, false, true, true, true, true)
                         }
                         val base = h + trunkH
                         for (dz in -1..1) for (dx in -1..1) {
                             if (abs(dx) == 1 && abs(dz) == 1 && isSpruce) continue
-                            builder.addCubeFaces((wx + dx).toFloat(), base.toFloat(), (wz + dz).toFloat(), leafT, leafT, leafT, true, true, dz == -1, dz == 1, dx == -1, dx == 1)
+                            opaque.addBoxFaces((wx + dx).toFloat(), base.toFloat(), (wz + dz).toFloat(), 1f, leafT, leafT, leafT, lr, lg, lb, lr, lg, lb, true, true, dz == -1, dz == 1, dx == -1, dx == 1)
                         }
-                        builder.addCubeFaces(wx.toFloat(), (base + 1).toFloat(), wz.toFloat(), leafT, leafT, leafT, true, false, true, true, true, true)
+                        opaque.addBoxFaces(wx.toFloat(), (base + 1).toFloat(), wz.toFloat(), 1f, leafT, leafT, leafT, lr, lg, lb, lr, lg, lb, true, false, true, true, true, true)
                         if (isSpruce) {
-                            builder.addCubeFaces(wx.toFloat(), (base + 2).toFloat(), wz.toFloat(), leafT, leafT, leafT, true, false, true, true, true, true)
+                            opaque.addBoxFaces(wx.toFloat(), (base + 2).toFloat(), wz.toFloat(), 1f, leafT, leafT, leafT, lr, lg, lb, lr, lg, lb, true, false, true, true, true, true)
                         }
                     }
                 }
             }
         }
-        return BuiltMesh(builder.toFloatBuffer(), builder.vertexCount, terrain)
+    }
+
+    private fun buildMeshOffThread(
+        terrain: Terrain3DData,
+        farTerrain: Terrain3DData?,
+        markers: List<MapStructureMarker>,
+        dim: McDimension
+    ): BuiltMesh {
+        val opaque = VoxelMeshBuilder(initialQuads = 24576)
+        val water = VoxelMeshBuilder(initialQuads = 12288)
+
+        val innerHalf = (terrain.gridSize / 2) * terrain.blockStep
+        val innerMinX = terrain.centerX - innerHalf
+        val innerMaxX = terrain.centerX + innerHalf
+        val innerMinZ = terrain.centerZ - innerHalf
+        val innerMaxZ = terrain.centerZ + innerHalf
+
+        // 1. Inner crisp 1:1 voxel terrain
+        emitTerrainRing(terrain, dim, opaque, water, withTrees = true)
+
+        // 2. Outer 4:4 far-horizon LOD ring (384x384 blocks) so the world fades naturally into fog
+        if (farTerrain != null) {
+            emitTerrainRing(
+                farTerrain, dim, opaque, water,
+                skipMinX = innerMinX, skipMaxX = innerMaxX,
+                skipMinZ = innerMinZ, skipMaxZ = innerMaxZ,
+                withTrees = false
+            )
+            // Soft outer ocean horizon apron out to +/-340 blocks so sea never shows a cut edge
+            if (dim == McDimension.OVERWORLD) {
+                val fHalf = (farTerrain.gridSize / 2) * farTerrain.blockStep
+                val fMinX = (farTerrain.centerX - fHalf).toFloat()
+                val fMaxX = (farTerrain.centerX + fHalf).toFloat()
+                val fMinZ = (farTerrain.centerZ - fHalf).toFloat()
+                val fMaxZ = (farTerrain.centerZ + fHalf).toFloat()
+                val out = 160f
+                val wy = 62.79f
+                val r = 0.14f; val g = 0.36f; val b = 0.64f; val a = 0.85f
+                water.addQuad(fMinX - out, wy, fMinZ, fMaxX + out, wy, fMinZ, fMaxX + out, wy, fMinZ - out, fMinX - out, wy, fMinZ - out, BlockTextureAtlas.T_WATER, r, g, b, a)
+                water.addQuad(fMinX - out, wy, fMaxZ + out, fMaxX + out, wy, fMaxZ + out, fMaxX + out, wy, fMaxZ, fMinX - out, wy, fMaxZ, BlockTextureAtlas.T_WATER, r, g, b, a)
+                water.addQuad(fMinX - out, wy, fMaxZ, fMinX, wy, fMaxZ, fMinX, wy, fMinZ, fMinX - out, wy, fMinZ, BlockTextureAtlas.T_WATER, r, g, b, a)
+                water.addQuad(fMaxX, wy, fMaxZ, fMaxX + out, wy, fMaxZ, fMaxX + out, wy, fMinZ, fMaxX, wy, fMinZ, BlockTextureAtlas.T_WATER, r, g, b, a)
+            }
+        }
+
+        // 3. Translucent vertical beacons for nearby structures in 3D space
+        val maxBeaconDist = 190
+        for (m in markers) {
+            if (abs(m.x - terrain.centerX) > maxBeaconDist || abs(m.z - terrain.centerZ) > maxBeaconDist) continue
+            val col = beaconColor(m.key)
+            val gx = m.x - terrain.centerX + terrain.gridSize / 2
+            val gz = m.z - terrain.centerZ + terrain.gridSize / 2
+            val baseY = if (gx in 0 until terrain.gridSize && gz in 0 until terrain.gridSize) {
+                terrain.packedHeightAndColor[(gz * terrain.gridSize + gx) * 2].coerceAtLeast(62).toFloat()
+            } else 64f
+            val topY = baseY + 30f
+            val bx = m.x.toFloat() + 0.15f
+            val bz = m.z.toFloat() + 0.15f
+            val w = 0.7f
+            water.addQuad(bx, baseY, bz + w, bx + w, baseY, bz + w, bx + w, topY, bz + w, bx, topY, bz + w, BlockTextureAtlas.T_SNOW, col[0], col[1], col[2], 0.58f)
+            water.addQuad(bx + w, baseY, bz, bx, baseY, bz, bx, topY, bz, bx + w, topY, bz, BlockTextureAtlas.T_SNOW, col[0], col[1], col[2], 0.52f)
+            water.addQuad(bx + w, baseY, bz + w, bx + w, baseY, bz, bx + w, topY, bz, bx + w, topY, bz + w, BlockTextureAtlas.T_SNOW, col[0], col[1], col[2], 0.64f)
+            water.addQuad(bx, baseY, bz, bx, baseY, bz + w, bx, topY, bz + w, bx, topY, bz, BlockTextureAtlas.T_SNOW, col[0], col[1], col[2], 0.48f)
+        }
+
+        return BuiltMesh(opaque.toFloatBuffer(), opaque.vertexCount, water.toFloatBuffer(), water.vertexCount, terrain)
     }
 
     fun handleTap(screenX: Float, screenY: Float) {
@@ -394,7 +572,7 @@ class VoxelGLRenderer(
         val rz = dz / len
 
         var t = 1f
-        while (t < 190f) {
+        while (t < 240f) {
             val wx = nearW[0] + rx * t
             val wy = nearW[1] + ry * t
             val wz = nearW[2] + rz * t
@@ -403,7 +581,7 @@ class VoxelGLRenderer(
             if (gx in 0 until n && gz in 0 until n) {
                 val rawH = terrain.packedHeightAndColor[(gz * n + gx) * 2]
                 val h = rawH.coerceAtMost(cutYLevel.toInt())
-                if (wy <= h + 1f && wy >= h - 14f) {
+                if (wy <= h + 1f && wy >= h - 18f) {
                     val bx = floor(wx).toInt()
                     val bz = floor(wz).toInt()
                     val name = when {
@@ -431,17 +609,17 @@ class VoxelGLRenderer(
             #version 300 es
             layout(location = 0) in vec3 aPos;
             layout(location = 1) in vec2 aUv;
-            layout(location = 2) in float aShade;
+            layout(location = 2) in vec4 aColor;
             uniform mat4 uMvp;
             out vec2 vUv;
-            out float vShade;
+            out vec4 vColor;
             out float vDist;
             out float vWorldY;
             void main() {
                 vec4 pos = uMvp * vec4(aPos, 1.0);
                 gl_Position = pos;
                 vUv = aUv;
-                vShade = aShade;
+                vColor = aColor;
                 vDist = pos.w;
                 vWorldY = aPos.y;
             }
@@ -452,7 +630,7 @@ class VoxelGLRenderer(
             #version 300 es
             precision mediump float;
             in vec2 vUv;
-            in float vShade;
+            in vec4 vColor;
             in float vDist;
             in float vWorldY;
             uniform sampler2D uTex;
@@ -464,11 +642,13 @@ class VoxelGLRenderer(
             void main() {
                 if (vWorldY > uCutY + 1.0) discard;
                 vec4 tex = texture(uTex, vUv);
-                if (tex.a < 0.1) discard;
-                vec3 lit = gl_FrontFacing ? (tex.rgb * vShade) : (vec3(0.32, 0.34, 0.38) * vShade);
-                float fog = clamp((vDist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 0.78);
+                float alpha = tex.a * vColor.a;
+                if (alpha < 0.08) discard;
+                vec3 lit = gl_FrontFacing ? (tex.rgb * vColor.rgb) : (vec3(0.32, 0.34, 0.38) * vColor.rgb);
+                float fog = clamp((vDist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
+                fog = fog * fog * 0.94;
                 vec3 finalRgb = mix(lit, uFogColor, fog);
-                fragColor = vec4(finalRgb, tex.a);
+                fragColor = vec4(finalRgb, alpha);
             }
         """.trimIndent()
 
@@ -520,7 +700,25 @@ class VoxelGLRenderer(
         surfaceW = width.coerceAtLeast(1)
         surfaceH = height.coerceAtLeast(1)
         GLES30.glViewport(0, 0, surfaceW, surfaceH)
-        Matrix.perspectiveM(projMatrix, 0, 58f, surfaceW.toFloat() / surfaceH.toFloat(), 0.5f, 280f)
+        Matrix.perspectiveM(projMatrix, 0, 58f, surfaceW.toFloat() / surfaceH.toFloat(), 0.5f, 460f)
+    }
+
+    private fun drawBuffer(buf: FloatBuffer, count: Int) {
+        if (count <= 0) return
+        val stride = FLOATS_PER_VERTEX * 4
+        buf.position(0)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, buf)
+        buf.position(3)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, stride, buf)
+        buf.position(5)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, stride, buf)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, count)
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+        GLES30.glDisableVertexAttribArray(2)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -534,13 +732,12 @@ class VoxelGLRenderer(
         when (dimension) {
             McDimension.NETHER -> { fogR = 0.28f; fogG = 0.10f; fogB = 0.09f }
             McDimension.THE_END -> { fogR = 0.08f; fogG = 0.06f; fogB = 0.13f }
-            McDimension.OVERWORLD -> { fogR = 0.54f; fogG = 0.69f; fogB = 0.85f }
+            McDimension.OVERWORLD -> { fogR = 0.58f; fogG = 0.74f; fogB = 0.90f }
         }
         GLES30.glClearColor(fogR, fogG, fogB, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
         val mesh = activeMesh ?: return
-        if (mesh.vertexCount == 0) return
 
         val yawRad = Math.toRadians(camYawDeg.toDouble())
         val pitchRad = Math.toRadians(camPitchDeg.toDouble())
@@ -568,31 +765,21 @@ class VoxelGLRenderer(
         GLES30.glUseProgram(program)
         GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, mvpMatrix, 0)
         GLES30.glUniform3f(uFogColorLoc, fogR, fogG, fogB)
-        // Pushed-back fog so nearby trees & cliffs remain crisp and clear
-        GLES30.glUniform1f(uFogStartLoc, 58f)
-        GLES30.glUniform1f(uFogEndLoc, 145f)
+        GLES30.glUniform1f(uFogStartLoc, 100f)
+        GLES30.glUniform1f(uFogEndLoc, 230f)
         GLES30.glUniform1f(uCutYLoc, cutYLevel)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
         GLES30.glUniform1i(uTexLoc, 0)
 
-        val stride = FLOATS_PER_VERTEX * 4
-        val buf = mesh.buffer
-        buf.position(0)
-        GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, buf)
-        buf.position(3)
-        GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, stride, buf)
-        buf.position(5)
-        GLES30.glEnableVertexAttribArray(2)
-        GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, stride, buf)
+        // Pass 1: opaque terrain blocks & trees
+        GLES30.glDepthMask(true)
+        drawBuffer(mesh.opaqueBuffer, mesh.opaqueCount)
 
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, mesh.vertexCount)
-
-        GLES30.glDisableVertexAttribArray(0)
-        GLES30.glDisableVertexAttribArray(1)
-        GLES30.glDisableVertexAttribArray(2)
+        // Pass 2: translucent depth-tinted water & structure beacons
+        GLES30.glDepthMask(false)
+        drawBuffer(mesh.waterBuffer, mesh.waterCount)
+        GLES30.glDepthMask(true)
 
         selectedBlock?.let { sel ->
             drawHighlightBox(sel.x.toFloat(), sel.y.toFloat(), sel.z.toFloat())
@@ -642,6 +829,8 @@ class VoxelGLRenderer(
 @Composable
 fun Voxel3DGLView(
     terrain: Terrain3DData?,
+    farTerrain: Terrain3DData?,
+    markers: List<MapStructureMarker>,
     dimension: McDimension,
     worldX: Float,
     worldZ: Float,
@@ -781,6 +970,8 @@ fun Voxel3DGLView(
             update = {
                 renderer.updateState(
                     terrain = terrain,
+                    farTerrain = farTerrain,
+                    markers = markers,
                     dim = dimension,
                     worldX = worldX,
                     worldZ = worldZ,

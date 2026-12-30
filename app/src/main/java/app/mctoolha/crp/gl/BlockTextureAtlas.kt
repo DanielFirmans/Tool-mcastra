@@ -245,9 +245,22 @@ object BlockTextureAtlas {
                             val match = tileToZipNames.entries.firstOrNull { (_, names) ->
                                 names.any { it.equals(name, ignoreCase = true) }
                             }
-                            if (match != null && entry.size <= 8L * 1024L * 1024L) {
-                                val bytes = zis.readBytes()
-                                if (bytes.size <= 8 * 1024 * 1024) {
+                            if (match != null && (entry.size < 0L || entry.size <= 8L * 1024L * 1024L)) {
+                                val maxBytes = 8 * 1024 * 1024
+                                val baos = java.io.ByteArrayOutputStream()
+                                val tmp = ByteArray(8192)
+                                var tooBig = false
+                                while (true) {
+                                    val n = zis.read(tmp)
+                                    if (n <= 0) break
+                                    if (baos.size() + n > maxBytes) {
+                                        tooBig = true
+                                        break
+                                    }
+                                    baos.write(tmp, 0, n)
+                                }
+                                if (!tooBig) {
+                                    val bytes = baos.toByteArray()
                                     val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                                     if (decoded != null) {
                                         val col = match.key % GRID
@@ -278,8 +291,9 @@ object BlockTextureAtlas {
                                         canvas.drawRect(dstRect, clearP)
                                         canvas.drawBitmap(decoded, srcRect, dstRect, tilePaint)
                                         decoded.recycle()
-                                        mask = mask or (1L shl match.key)
-                                        matched++
+                                        val bit = 1L shl match.key
+                                        if ((mask and bit) == 0L) matched++
+                                        mask = mask or bit
                                     }
                                 }
                             }

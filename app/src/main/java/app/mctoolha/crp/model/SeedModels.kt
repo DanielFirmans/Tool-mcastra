@@ -252,11 +252,11 @@ object McCatalog {
     )
 
     val defaultLootContainers: List<LootContainerItem> = listOf(
-        LootContainerItem("chest", "Chests", 28, true),
-        LootContainerItem("cartchest", "Chest Minecarts", 3, true),
-        LootContainerItem("barrel", "Barrels", 4, true),
-        LootContainerItem("arch", "Archaeology", 2, false),
-        LootContainerItem("pot", "Decorated Pots", 6, false),
-        LootContainerItem("dispenser", "Dispensers", 2, false)
+        LootContainerItem("chest", "Chests", 0, true),
+        LootContainerItem("cartchest", "Chest Minecarts", 0, true),
+        LootContainerItem("barrel", "Barrels", 0, true),
+        LootContainerItem("arch", "Archaeology", 0, false),
+        LootContainerItem("pot", "Decorated Pots", 0, false),
+        LootContainerItem("dispenser", "Dispensers", 0, false)
     )
 }

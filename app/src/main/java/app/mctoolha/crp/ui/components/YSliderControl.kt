@@ -168,10 +168,17 @@ fun YSliderControl(
                         .clip(RoundedCornerShape(18.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer)
                         .border(1.5.dp, YMarkerYellow, RoundedCornerShape(18.dp))
-                        .pointerInput(Unit) {
+                        .pointerInput(yLevel) {
                             detectTapGestures { offset ->
                                 val frac = (1f - (offset.y / size.height)).coerceIn(0f, 1f)
-                                onYChange((MIN_Y + frac * (MAX_Y - MIN_Y)).roundToInt())
+                                val yFracNow = ((yLevel - MIN_Y).toFloat() / (MAX_Y - MIN_Y)).coerceIn(0f, 1f)
+                                val usablePx = size.height - 44.dp.toPx()
+                                val thumbCenterY = (1f - yFracNow) * usablePx + 22.dp.toPx()
+                                if (kotlin.math.abs(offset.y - thumbCenterY) <= 22.dp.toPx()) {
+                                    showYInputDialog = true
+                                } else {
+                                    onYChange((MIN_Y + frac * (MAX_Y - MIN_Y)).roundToInt())
+                                }
                             }
                         }
                         .pointerInput(Unit) {
@@ -235,7 +242,6 @@ fun YSliderControl(
                             .height(36.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(YMarkerYellow)
-                            .clickable { showYInputDialog = true }
                     ) {
                         Text(
                             text = yLevel.toString(),

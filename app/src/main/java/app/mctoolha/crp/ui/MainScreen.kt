@@ -398,7 +398,7 @@ fun MainScreen(vm: MapViewModel) {
                 verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .fillMaxSize()
+                    .fillMaxHeight()
                     .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
             ) {
                 YSliderControl(
@@ -612,9 +612,10 @@ fun MainScreen(vm: MapViewModel) {
                 // Real-time Coordinate & Proportional Scale Bar (always shown in bottom-left)
                 val density = LocalDensity.current.density
                 val (scaleBlocks, scaleWidthDp) = if (ui.is3DMode || ui.isFlyMode) {
-                    val approx = ((if (ui.isFlyMode) 16f else ui.cameraDistance3D * 0.14f)).roundToInt().coerceIn(2, 32)
+                    val approx = ((if (ui.isFlyMode) 16f else ui.cameraDistance3D * 0.16f)).coerceIn(2f, 32f)
                     val nice3d = listOf(2, 4, 8, 16, 32).lastOrNull { it <= approx } ?: 2
-                    nice3d to 34f
+                    val barW = ((nice3d / approx) * 44f).coerceIn(24f, 68f)
+                    nice3d to barW
                 } else {
                     val targetBlocks = ui.blocksPerPixel * (60f * density)
                     val niceSteps = listOf(10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000)

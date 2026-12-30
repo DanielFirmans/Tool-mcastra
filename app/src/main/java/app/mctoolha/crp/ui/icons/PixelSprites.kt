@@ -11,7 +11,7 @@ import androidx.compose.ui.graphics.asImageBitmap
  * (nearest-neighbor) so structure and loot icons stay razor-sharp on any DPI screen.
  */
 object PixelSprites {
-    private val cache = mutableMapOf<String, ImageBitmap>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
 
     fun get(key: String): ImageBitmap = cache.getOrPut(key) { buildSprite(key).asImageBitmap() }
 

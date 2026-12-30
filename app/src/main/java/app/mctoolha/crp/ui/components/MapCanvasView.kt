@@ -98,7 +98,7 @@ fun Interactive2DMapCanvas(
     }
 
     val hideSmallStructures = ui.blocksPerPixel > 6.5f
-    val hideUndergroundSurface = ui.dimension == McDimension.OVERWORLD && ui.yLevel >= 56
+    val hideUndergroundSurface = ui.dimension == McDimension.OVERWORLD && ui.yLevel >= 52
     fun isMarkerVisible(m: app.mctoolha.crp.model.MapStructureMarker): Boolean {
         val isUnderground = (m.key == "trial" || m.key == "geode" || m.key == "mineshaft")
         val isDense = isUnderground || m.key == "ruin"
@@ -126,7 +126,7 @@ fun Interactive2DMapCanvas(
                     if (zoom != 1f) onZoom(zoom)
                 }
             }
-            .pointerInput(ui.centerX, ui.centerZ, ui.blocksPerPixel, ui.structureMarkers, pins, ui.yLevel, ui.dimension, ui.selectedPoint) {
+            .pointerInput(ui.centerX, ui.centerZ, ui.blocksPerPixel, ui.structureMarkers, ui.lootMarkers, ui.lootContainers, ui.showLootOverlay, pins, ui.yLevel, ui.dimension, ui.selectedPoint) {
                 detectTapGestures { offset ->
                     val bx = (ui.centerX + (offset.x - canvasW / 2f) * ui.blocksPerPixel).roundToInt()
                     val bz = (ui.centerZ + (offset.y - canvasH / 2f) * ui.blocksPerPixel).roundToInt()
@@ -149,9 +149,25 @@ fun Interactive2DMapCanvas(
                     }
                     if (hitStruct != null) {
                         onTapWorld(hitStruct.x, hitStruct.z, hitStruct.name, hitStruct.key)
-                    } else {
-                        onTapWorld(bx, bz, null, "point")
+                        return@detectTapGestures
                     }
+
+                    if (ui.showLootOverlay && !hideSmallStructures) {
+                        val enabledKeys = ui.lootContainers.filter { it.enabled }.map { it.key }.toSet()
+                        val hitLoot = ui.lootMarkers.firstOrNull { lm ->
+                            if (lm.key !in enabledKeys) return@firstOrNull false
+                            val sx = canvasW / 2f + (lm.x - ui.centerX) / ui.blocksPerPixel
+                            val sy = canvasH / 2f + (lm.z - ui.centerZ) / ui.blocksPerPixel
+                            hypot(sx - offset.x, sy - offset.y) < 30f
+                        }
+                        if (hitLoot != null) {
+                            val label = ui.lootContainers.firstOrNull { it.key == hitLoot.key }?.name ?: hitLoot.key
+                            onTapWorld(hitLoot.x, hitLoot.z, "$label (×${hitLoot.count})", hitLoot.key)
+                            return@detectTapGestures
+                        }
+                    }
+
+                    onTapWorld(bx, bz, null, "point")
                 }
             }
     ) {
@@ -209,6 +225,17 @@ fun Interactive2DMapCanvas(
                 val sy = size.height / 2f + (pin.z - ui.centerZ) / ui.blocksPerPixel
                 if (sx in -48f..(size.width + 48f) && sy in -48f..(size.height + 48f)) {
                     placedRects.add(android.graphics.RectF(sx - 20f, sy - 20f, sx + 20f, sy + 20f))
+                }
+            }
+            if (ui.showLootOverlay && !hideSmallStructures) {
+                val enabledKeys = ui.lootContainers.filter { it.enabled }.map { it.key }.toSet()
+                for (lm in ui.lootMarkers) {
+                    if (lm.key !in enabledKeys) continue
+                    val sx = size.width / 2f + (lm.x - ui.centerX) / ui.blocksPerPixel
+                    val sy = size.height / 2f + (lm.z - ui.centerZ) / ui.blocksPerPixel
+                    if (sx in -32f..(size.width + 32f) && sy in -32f..(size.height + 32f)) {
+                        placedRects.add(android.graphics.RectF(sx - 18f, sy - 18f, sx + 18f, sy + 18f))
+                    }
                 }
             }
 

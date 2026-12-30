@@ -4,7 +4,7 @@ Aplikasi Android **100% offline** untuk menjelajahi *seed* Minecraft (**Java & B
 
 - **Nama Aplikasi:** `Astra Tool`
 - **Application ID:** `app.mctoolha.crp`
-- **Versi:** `3.0.0`
+- **Versi:** `3.0.1`
 - **Min SDK:** Android 8.0 (API 26) · **Target SDK:** Android 15 (API 35)
 - **Arsitektur Native:** `arm64-v8a`, `armeabi-v7a`, `x86_64`
 

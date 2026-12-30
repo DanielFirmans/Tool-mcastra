@@ -245,6 +245,22 @@ class VoxelGLRenderer(
 ) : GLSurfaceView.Renderer {
 
     private val meshExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var isShutDown = false
+
+    private fun postLoading(loading: Boolean) {
+        mainHandler.post { if (!isShutDown) onLoadingChanged(loading) }
+    }
+
+    private fun runMeshTask(block: () -> Unit) {
+        if (isShutDown || meshExecutor.isShutdown) return
+        try {
+            meshExecutor.execute {
+                if (!isShutDown) block()
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
     private val highlightLines = FloatArray(24 * 3)
     private val highlightBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(highlightLines.size * 4)
@@ -316,6 +332,7 @@ class VoxelGLRenderer(
     private var surfaceH = 1
 
     fun shutdown() {
+        isShutDown = true
         meshExecutor.shutdownNow()
     }
 
@@ -369,7 +386,7 @@ class VoxelGLRenderer(
                 activeTerrainMesh = null
                 lastTerrainKey = ""
             }
-            onLoadingChanged(true)
+            postLoading(true)
             return
         }
 
@@ -379,16 +396,16 @@ class VoxelGLRenderer(
         val tKey = "${terrain.seed}_${terrain.mcVersion}_${terrain.largeBiomes}_${terrain.centerX}_${terrain.centerZ}_${terrain.gridSize}_${farKey}_${dim.cubiomesDim}_${BlockTextureAtlas.atlasVersion}_$qKey"
         if (tKey != lastTerrainKey) {
             lastTerrainKey = tKey
-            if (activeTerrainMesh == null) onLoadingChanged(true)
-            meshExecutor.execute {
+            if (activeTerrainMesh == null) postLoading(true)
+            runMeshTask {
                 val built = buildTerrainMeshOffThread(terrain, farTerrain, dim, quality)
                 if (tKey == lastTerrainKey) {
                     activeTerrainMesh = built
-                    onLoadingChanged(false)
+                    postLoading(false)
                 }
             }
         } else {
-            onLoadingChanged(activeTerrainMesh == null)
+            postLoading(activeTerrainMesh == null)
         }
 
         // 2. Separate 3D cave volume mesh (only built when underground view is requested)
@@ -396,10 +413,10 @@ class VoxelGLRenderer(
             activeCaveMesh = null
             lastCaveKey = ""
         } else {
-            val cKey = "${caveVolume.seed}_${caveVolume.centerX}_${caveVolume.centerZ}_${caveVolume.gridXZ}_${caveVolume.yMin}_${caveVolume.yMax}"
+            val cKey = "${caveVolume.seed}_${caveVolume.mcVersion}_${caveVolume.largeBiomes}_${caveVolume.centerX}_${caveVolume.centerZ}_${caveVolume.gridXZ}_${caveVolume.yMin}_${caveVolume.yMax}"
             if (cKey != lastCaveKey) {
                 lastCaveKey = cKey
-                meshExecutor.execute {
+                runMeshTask {
                     val built = buildCaveMeshOffThread(caveVolume, cKey)
                     if (cKey == lastCaveKey) activeCaveMesh = built
                 }
@@ -412,7 +429,7 @@ class VoxelGLRenderer(
             lastBeaconKey = bKey
             val mSnap = markers.toList()
             val lSnap = if (showLoot) lootMarkers.toList() else emptyList()
-            meshExecutor.execute {
+            runMeshTask {
                 val built = buildBeaconMesh(terrain, farTerrain, mSnap, lSnap, bKey)
                 if (bKey == lastBeaconKey) activeBeaconMesh = built
             }
@@ -691,7 +708,9 @@ class VoxelGLRenderer(
             for (gx in 0 until n) {
                 val wx = data.centerX + (gx - half) * step
                 if (skipMinX != null && skipMaxX != null && skipMinZ != null && skipMaxZ != null) {
-                    if (wx >= skipMinX && wx + step <= skipMaxX && wz >= skipMinZ && wz + step <= skipMaxZ) continue
+                    val cx = wx + step * 0.5f
+                    val cz = wz + step * 0.5f
+                    if (cx > skipMinX && cx < skipMaxX && cz > skipMinZ && cz < skipMaxZ) continue
                 }
 
                 val idx = gz * n + gx
@@ -739,10 +758,10 @@ class VoxelGLRenderer(
                     (tb + elevShade).coerceIn(0.45f, 1.25f),
                     1f, 1f, 1f,
                     drawTop = true, drawBot = false,
-                    drawNorth = h > hN || (isEdge && gz == 0 && !withDetail),
-                    drawSouth = h > hS || (isEdge && gz == n - 1 && !withDetail),
-                    drawWest = h > hW || (isEdge && gx == 0 && !withDetail),
-                    drawEast = h > hE || (isEdge && gx == n - 1 && !withDetail),
+                    drawNorth = h > hN || (isEdge && gz == 0),
+                    drawSouth = h > hS || (isEdge && gz == n - 1),
+                    drawWest = h > hW || (isEdge && gx == 0),
+                    drawEast = h > hE || (isEdge && gx == n - 1),
                     ao0 = ao0, ao1 = ao1, ao2 = ao2, ao3 = ao3
                 )
 
@@ -804,7 +823,7 @@ class VoxelGLRenderer(
                         if (depth >= 4 && fh % 13 == 0) {
                             val kelpH = (depth - 2).coerceIn(2, 9)
                             for (ky in 1..kelpH) {
-                                water.addCrossQuad(wx.toFloat(), (h + ky).toFloat(), wz.toFloat(), 1f, BlockTextureAtlas.T_KELP, 0.86f, 1.0f, 0.78f, 1f)
+                                opaque.addCrossQuad(wx.toFloat(), (h + ky).toFloat(), wz.toFloat(), 1f, BlockTextureAtlas.T_KELP, 0.86f, 1.0f, 0.78f, 1f)
                             }
                         } else if (fh % 5 == 0) {
                             opaque.addCrossQuad(wx.toFloat(), (h + 1).toFloat(), wz.toFloat(), 0.85f, BlockTextureAtlas.T_SEAGRASS, 0.78f, 0.98f, 0.78f, 1f)
@@ -1167,7 +1186,7 @@ class VoxelGLRenderer(
                     float shimmer = 0.94 + 0.06 * sin(vDist * 0.14 - uTime * 2.4 + vUv.x * 20.0);
                     rgb *= shimmer * uSunTint * uLightMult;
                 } else if (vFlag >= 2.5) {
-                    rgb *= (vWorldY > 180.0 ? uLightMult * uSunTint : 1.0);
+                    rgb *= (vWorldY > 180.0 ? (uLightMult * uSunTint) : vec3(1.0));
                 } else {
                     vec3 lit = gl_FrontFacing ? rgb : (rgb * 0.42);
                     rgb = lit * uSunTint * uLightMult;
@@ -1365,11 +1384,14 @@ class VoxelGLRenderer(
         activeCaveMesh?.let { cm ->
             drawBuffer(cm.fluidBuffer, cm.fluidCount)
         }
-        if (showClouds) {
+        val hideSkyProps = dimension == McDimension.OVERWORLD && cutYLevel < surfaceApproxY - 6f
+        if (showClouds && !hideSkyProps) {
             drawBuffer(mesh.cloudBuffer, mesh.cloudCount)
         }
-        activeBeaconMesh?.let { bm ->
-            drawBuffer(bm.buffer, bm.count)
+        if (!hideSkyProps) {
+            activeBeaconMesh?.let { bm ->
+                drawBuffer(bm.buffer, bm.count)
+            }
         }
         GLES30.glDepthMask(true)
 
@@ -1433,16 +1455,30 @@ class VoxelGLRenderer(
     }
 
     private fun compileProgram(vsSrc: String, fsSrc: String): Int {
-        val vs = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER)
-        GLES30.glShaderSource(vs, vsSrc)
-        GLES30.glCompileShader(vs)
-        val fs = GLES30.glCreateShader(GLES30.GL_FRAGMENT_SHADER)
-        GLES30.glShaderSource(fs, fsSrc)
-        GLES30.glCompileShader(fs)
+        fun compileShader(type: Int, src: String): Int {
+            val s = GLES30.glCreateShader(type)
+            GLES30.glShaderSource(s, src)
+            GLES30.glCompileShader(s)
+            val status = IntArray(1)
+            GLES30.glGetShaderiv(s, GLES30.GL_COMPILE_STATUS, status, 0)
+            if (status[0] == 0) {
+                android.util.Log.e("VoxelGLView", "Shader compile failed: ${GLES30.glGetShaderInfoLog(s)}")
+            }
+            return s
+        }
+        val vs = compileShader(GLES30.GL_VERTEX_SHADER, vsSrc)
+        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fsSrc)
         val prog = GLES30.glCreateProgram()
         GLES30.glAttachShader(prog, vs)
         GLES30.glAttachShader(prog, fs)
         GLES30.glLinkProgram(prog)
+        val linkStatus = IntArray(1)
+        GLES30.glGetProgramiv(prog, GLES30.GL_LINK_STATUS, linkStatus, 0)
+        if (linkStatus[0] == 0) {
+            android.util.Log.e("VoxelGLView", "Program link failed: ${GLES30.glGetProgramInfoLog(prog)}")
+        }
+        GLES30.glDeleteShader(vs)
+        GLES30.glDeleteShader(fs)
         return prog
     }
 }
@@ -1481,6 +1517,26 @@ fun Voxel3DGLView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val supportsEs3 = remember(context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        (am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0) >= 0x30000
+    }
+    if (!supportsEs3) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 6.dp
+            ) {
+                Text(
+                    "Perangkat tidak mendukung OpenGL ES 3.0",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
+        }
+        return
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isMeshLoading by remember { mutableStateOf(terrain == null) }
     val curIsFly by rememberUpdatedState(isFlyMode)

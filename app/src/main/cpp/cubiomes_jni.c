@@ -338,6 +338,9 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
         }
     }
 
+    uint32_t s32 = (uint32_t)((uint64_t)seed ^ ((uint64_t)seed >> 32));
+    int isUndergroundSlice = (dim == DIM_OVERWORLD && yLevel < 52);
+
     for (int py = 0; py < heightPx; py++) {
         int bz = startBlockZ + py * blocksPerPixel;
         int cz = (bz >= 0) ? (bz >> 4) : ((bz - 15) >> 4);
@@ -347,6 +350,29 @@ Java_app_mctoolha_crp_engine_CubiomesNative_renderBiomeTile(
             int bIdx = py * bw + px;
             int b = biomeIds[bIdx];
             uint32_t col = biomeColorArgb(b, dim);
+
+            // Show underground rock/deepslate/caves/aquifers/lava clearly when Y-slider goes below surface
+            if (isUndergroundSlice) {
+                float cheese = valueNoise3D(bx * 0.030f, yLevel * 0.055f, bz * 0.030f, s32 ^ 0xC41Eu);
+                float sp1 = valueNoise3D(bx * 0.055f, yLevel * 0.065f, bz * 0.055f, s32 ^ 0x59AAu) - 0.5f;
+                float sp2 = valueNoise3D(bx * 0.055f, yLevel * 0.065f, bz * 0.055f, s32 ^ 0x77B1u) - 0.5f;
+                int isCave = (cheese > 0.70f) || ((sp1 * sp1 + sp2 * sp2) < 0.011f);
+                int isSpecialBiome = (b == deep_dark || b == lush_caves || b == dripstone_caves);
+                if (isCave) {
+                    if (yLevel <= -54) {
+                        col = 0xFFE35A14u; // Lava pool
+                    } else {
+                        float aq = valueNoise3D(bx * 0.016f, yLevel * 0.02f, bz * 0.016f, s32 ^ 0xA91Fu);
+                        col = (yLevel <= -12 && aq > 0.66f) ? 0xFF2869A8u : 0xFF14181Fu; // Aquifer or open cave
+                    }
+                } else if (!isSpecialBiome) {
+                    uint32_t baseRock = (yLevel <= 0) ? 0xFF3E4148u : 0xFF6B7078u; // Deepslate vs Stone
+                    uint32_t rr = (((col >> 16) & 0xFFu) * 28u + ((baseRock >> 16) & 0xFFu) * 72u) / 100u;
+                    uint32_t gg = (((col >> 8) & 0xFFu) * 28u + ((baseRock >> 8) & 0xFFu) * 72u) / 100u;
+                    uint32_t bb = ((col & 0xFFu) * 28u + (baseRock & 0xFFu) * 72u) / 100u;
+                    col = 0xFF000000u | (rr << 16) | (gg << 8) | bb;
+                }
+            }
 
             if (hasHighlights && dimUnhighlighted) {
                 if (b < 0 || b >= 256 || !hlMap[b]) {
@@ -713,28 +739,31 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getTerrainGrid(
         if (coarseY && sn) {
             int rc = mapApproxHeight(coarseY, NULL, g, sn, baseCx, baseCz, coarseW, coarseH);
             if (rc == 0) {
-                float *smooth = (float *)malloc((size_t)coarseW * (size_t)coarseH * sizeof(float));
-                if (smooth) {
-                    for (int cz = 0; cz < coarseH; cz++) {
-                        for (int cx = 0; cx < coarseW; cx++) {
-                            if (cz == 0 || cz == coarseH - 1 || cx == 0 || cx == coarseW - 1) {
-                                smooth[cz * coarseW + cx] = coarseY[cz * coarseW + cx];
-                            } else {
-                                float s = coarseY[(cz - 1) * coarseW + (cx - 1)]
-                                        + 2.0f * coarseY[(cz - 1) * coarseW + cx]
-                                        + coarseY[(cz - 1) * coarseW + (cx + 1)]
-                                        + 2.0f * coarseY[cz * coarseW + (cx - 1)]
-                                        + 4.0f * coarseY[cz * coarseW + cx]
-                                        + 2.0f * coarseY[cz * coarseW + (cx + 1)]
-                                        + coarseY[(cz + 1) * coarseW + (cx - 1)]
-                                        + 2.0f * coarseY[(cz + 1) * coarseW + cx]
-                                        + coarseY[(cz + 1) * coarseW + (cx + 1)];
-                                smooth[cz * coarseW + cx] = s * (1.0f / 16.0f);
+                // Only smooth heightmap on Overworld; End islands have sharp void drop-offs
+                if (dim == DIM_OVERWORLD) {
+                    float *smooth = (float *)malloc((size_t)coarseW * (size_t)coarseH * sizeof(float));
+                    if (smooth) {
+                        for (int cz = 0; cz < coarseH; cz++) {
+                            for (int cx = 0; cx < coarseW; cx++) {
+                                if (cz == 0 || cz == coarseH - 1 || cx == 0 || cx == coarseW - 1) {
+                                    smooth[cz * coarseW + cx] = coarseY[cz * coarseW + cx];
+                                } else {
+                                    float s = coarseY[(cz - 1) * coarseW + (cx - 1)]
+                                            + 2.0f * coarseY[(cz - 1) * coarseW + cx]
+                                            + coarseY[(cz - 1) * coarseW + (cx + 1)]
+                                            + 2.0f * coarseY[cz * coarseW + (cx - 1)]
+                                            + 4.0f * coarseY[cz * coarseW + cx]
+                                            + 2.0f * coarseY[cz * coarseW + (cx + 1)]
+                                            + coarseY[(cz + 1) * coarseW + (cx - 1)]
+                                            + 2.0f * coarseY[(cz + 1) * coarseW + cx]
+                                            + coarseY[(cz + 1) * coarseW + (cx + 1)];
+                                    smooth[cz * coarseW + cx] = s * (1.0f / 16.0f);
+                                }
                             }
                         }
+                        free(coarseY);
+                        coarseY = smooth;
                     }
-                    free(coarseY);
-                    coarseY = smooth;
                 }
             } else {
                 free(coarseY);
@@ -839,6 +868,7 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getCaveVolume(
         int bz = startZ + gz * stepXZ;
         for (int gx = 0; gx < gridXZ; gx++) {
             int bx = startX + gx * stepXZ;
+            int lastBx = 0x7fffffff, lastBy = 0x7fffffff, lastBz = 0x7fffffff, lastBiome = 0;
             for (int gy = 0; gy < ny; gy++) {
                 int by = yMin + gy * stepY;
                 int idx = (gy * gridXZ + gz) * gridXZ + gx;
@@ -853,7 +883,14 @@ Java_app_mctoolha_crp_engine_CubiomesNative_getCaveVolume(
                 float tunnel = sp1 * sp1 + sp2 * sp2;
                 int isCave = (cheese > 0.70f) || (tunnel < 0.011f);
                 if (!isCave) {
-                    int b = getBiomeAt(g, 4, bx >> 2, by >> 2, bz >> 2);
+                    int sbx = bx >> 2, sby = by >> 2, sbz = bz >> 2;
+                    int b;
+                    if (sbx == lastBx && sby == lastBy && sbz == lastBz) {
+                        b = lastBiome;
+                    } else {
+                        b = getBiomeAt(g, 4, sbx, sby, sbz);
+                        lastBx = sbx; lastBy = sby; lastBz = sbz; lastBiome = b;
+                    }
                     if (b == deep_dark) buf[idx] = 5;
                     else if (b == lush_caves) buf[idx] = 4;
                     else if (b == dripstone_caves) buf[idx] = 6;
@@ -885,7 +922,12 @@ Java_app_mctoolha_crp_engine_CubiomesNative_computeLootContainers(
         jlong seed, jintArray structTypes, jintArray structXs, jintArray structZs) {
 
     if (!structTypes || !structXs || !structZs) return (*env)->NewIntArray(env, 0);
-    jsize len = (*env)->GetArrayLength(env, structTypes);
+    jsize lenTypes = (*env)->GetArrayLength(env, structTypes);
+    jsize lenXs = (*env)->GetArrayLength(env, structXs);
+    jsize lenZs = (*env)->GetArrayLength(env, structZs);
+    jsize len = lenTypes;
+    if (lenXs < len) len = lenXs;
+    if (lenZs < len) len = lenZs;
     if (len <= 0) return (*env)->NewIntArray(env, 0);
     if (len > 80) len = 80;
 

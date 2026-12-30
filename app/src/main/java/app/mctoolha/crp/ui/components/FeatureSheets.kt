@@ -268,14 +268,20 @@ private fun SeedSettingsSheet(ui: MapUiState, vm: MapViewModel) {
         ) {
             FilterChip(
                 selected = !largeBiomes,
-                onClick = { largeBiomes = false },
+                onClick = {
+                    largeBiomes = false
+                    vm.loadWorld(seedText, isBedrock, versionLabel, false)
+                },
                 label = { Text("Default") },
                 shape = CircleShape,
                 modifier = Modifier.weight(1f).height(48.dp)
             )
             FilterChip(
                 selected = largeBiomes,
-                onClick = { largeBiomes = true },
+                onClick = {
+                    largeBiomes = true
+                    vm.loadWorld(seedText, isBedrock, versionLabel, true)
+                },
                 label = { Text("Large Biomes") },
                 shape = CircleShape,
                 modifier = Modifier.weight(1f).height(48.dp)
